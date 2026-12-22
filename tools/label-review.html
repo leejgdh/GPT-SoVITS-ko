@@ -942,7 +942,7 @@ async function uploadRefAudio(file, emotion, refText) {
       { method: 'POST', body: formData }
     );
     const data = await resp.json();
-    if (!resp.ok) throw { detail: data.message };
+    if (!resp.ok) throw { detail: data.message || data.detail };
     toast(`${emotion} ← ${file.name} 업로드 완료`);
     loadEmotions();
   } catch (e) {

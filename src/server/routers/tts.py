@@ -1,35 +1,35 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 import subprocess
 import time
 import wave
+from collections.abc import AsyncGenerator
 from io import BytesIO
 
+import anyio
 import numpy as np
 import soundfile as sf
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, Field
+from starlette.types import Receive, Scope, Send
 
 from GPT_SoVITS.TTS_infer_pack.text_segmentation_method import get_method_names
+from src.exceptions import SynthesisSuspendedError
 from src.metrics import (
     synthesis_bytes,
     synthesis_chars,
     synthesis_duration_seconds,
 )
+from src.server.blocking import run_blocking
 from src.server.context import ServiceContext
 from src.server.paths import is_within
 
 router = APIRouter()
 
-
-# ---------------------------------------------------------------------------
-# Request 모델
-# ---------------------------------------------------------------------------
 
 class SpeechRequest(BaseModel):
     """OpenAI ``POST /v1/audio/speech`` 요청. 표준 필드 아래는 확장 필드다.
@@ -37,21 +37,17 @@ class SpeechRequest(BaseModel):
     확장 필드는 OpenAI SDK 의 ``extra_body`` 로 보내면 최상위 키로 합쳐져 도착한다.
     """
 
-    # --- OpenAI 표준 ---
     model: str
     input: str
     voice: str
     response_format: str = "mp3"
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
     stream_format: str = "audio"
-    # --- 확장: 화자·언어 ---
     emotion: str = "default"
     text_lang: str = "ko"
-    # --- 확장: voice.yaml 기본값 오버라이드 ---
     ref_audio_path: str | None = None
     prompt_text: str | None = None
     prompt_lang: str | None = None
-    # --- 확장: 합성 파라미터 ---
     top_k: int = 15
     top_p: float = 1.0
     temperature: float = 1.0
@@ -70,7 +66,6 @@ class SpeechRequest(BaseModel):
     volume: float = 1.0
 
 
-# OpenAI response_format → 내부 packer 키 / Content-Type
 _RESPONSE_FORMATS: dict[str, tuple[str, str]] = {
     "mp3": ("mp3", "audio/mpeg"),
     "wav": ("wav", "audio/wav"),
@@ -80,23 +75,29 @@ _RESPONSE_FORMATS: dict[str, tuple[str, str]] = {
 _STREAM_FORMATS = ("audio", "sse")
 
 
+def _error_body(
+    message: str, *, error_type: str, param: str | None = None, code: str | None = None,
+) -> dict:
+    return {"error": {"message": message, "type": error_type, "param": param, "code": code}}
+
+
 def openai_error(
     status_code: int, message: str, *,
     param: str | None = None, code: str | None = None,
     error_type: str = "invalid_request_error",
 ) -> JSONResponse:
-    """OpenAI 오류 본문 ``{"error": {message, type, param, code}}`` 응답."""
     return JSONResponse(
         status_code=status_code,
-        content={"error": {
-            "message": message, "type": error_type, "param": param, "code": code,
-        }},
+        content=_error_body(message, error_type=error_type, param=param, code=code),
     )
 
 
-# ---------------------------------------------------------------------------
-# 오디오 패킹 유틸
-# ---------------------------------------------------------------------------
+def _suspended_error() -> JSONResponse:
+    return openai_error(
+        503, "학습 작업이 진행 중이라 지금은 합성할 수 없습니다. 작업이 끝난 뒤 다시 요청하세요.",
+        error_type="server_error", code="training_in_progress",
+    )
+
 
 def _pack_raw(io_buffer: BytesIO, data: np.ndarray, rate: int) -> BytesIO:
     io_buffer.write(data.tobytes())
@@ -170,17 +171,12 @@ def _wave_header_chunk(frame_input: bytes = b"", channels: int = 1,
     return wav_buf.read()
 
 
-# ---------------------------------------------------------------------------
-# 요청 검증
-# ---------------------------------------------------------------------------
-
 def _check_params(
     body: SpeechRequest,
     req: dict,
     supported_languages: list[str],
     cut_method_names: list[str],
 ) -> JSONResponse | None:
-    """검증 실패 시 OpenAI 오류 응답을, 통과하면 None 을 반환한다."""
     if not body.input:
         return openai_error(400, "input is required", param="input")
     if body.response_format not in _RESPONSE_FORMATS:
@@ -217,73 +213,81 @@ def _check_params(
     return None
 
 
-# ---------------------------------------------------------------------------
-# TTS 핸들러
-# ---------------------------------------------------------------------------
-
-def _apply_volume(audio_data: np.ndarray, volume: float) -> np.ndarray:
-    """오디오 데이터에 볼륨 게인을 적용한다."""
+def _apply_volume(audio: np.ndarray, volume: float) -> np.ndarray:
     if volume == 1.0:
-        return audio_data
-    return np.clip(audio_data * volume, -1.0, 1.0)
+        return audio
+    limits = np.iinfo(np.int16)
+    return np.clip(np.rint(audio.astype(np.float64) * volume), limits.min, limits.max).astype(np.int16)
+
+
+def _encode(audio: np.ndarray, sample_rate: int, media_type: str, volume: float) -> bytes:
+    return _pack_audio(BytesIO(), _apply_volume(audio, volume), sample_rate, media_type).getvalue()
+
+
+def _synthesize_whole(ctx: ServiceContext, voice_name: str, req: dict, media_type: str, volume: float) -> bytes:
+    [(sample_rate, audio)] = ctx.synthesize(voice_name, req)
+    return _encode(audio, sample_rate, media_type, volume)
 
 
 async def _synthesize_chunks(
-    ctx: ServiceContext, voice_name: str, req: dict,
-    media_type: str, volume: float = 1.0,
-):
-    """합성 fragment 를 인코딩해 순서대로 내보낸다 (잠금 하에 실행).
-
-    합성 generator 의 next() 와 chunk 인코딩 (_pack_audio) 모두 to_thread 로
-    감싸 event loop 블로킹을 회피한다. aac 는 인코더 호출이 무거워 특히 중요.
-    wav 는 첫 chunk 앞에 헤더 chunk 를 하나 내보낸다.
-    """
+    ctx: ServiceContext, voice_name: str, req: dict, media_type: str, volume: float,
+) -> AsyncGenerator[bytes]:
     async with ctx.lock:
-        await asyncio.to_thread(ctx.switch_voice, voice_name)
-        gen = ctx.tts.synthesize(req)
+        fragments = ctx.synthesize(voice_name, req)
         first = True
-        while True:
-            chunk = await asyncio.to_thread(lambda g=gen: next(g, None))
-            if chunk is None:
-                break
-            sr, data = chunk
-            data = _apply_volume(data, volume)
+        while (fragment := await run_blocking(next, fragments, None)) is not None:
+            sample_rate, audio = fragment
             if first and media_type == "wav":
-                yield _wave_header_chunk(sample_rate=sr)
-                first = False
-            yield await asyncio.to_thread(
-                lambda d=data, r=sr: _pack_audio(BytesIO(), d, r, media_type).getvalue()
-            )
+                yield _wave_header_chunk(sample_rate=sample_rate)
+            first = False
+            yield await run_blocking(_encode, audio, sample_rate, media_type, volume)
 
 
-async def _sse_events(chunks, voice_name: str, text: str):
-    """인코딩된 chunk 를 OpenAI ``speech.audio.delta`` / ``speech.audio.done`` 이벤트로 감싼다.
-
-    합성 소요 시간은 마지막 chunk 까지 측정해 기록한다.
-    """
-    t0 = time.monotonic()
+async def _sse_events(
+    first: bytes | None, rest: AsyncGenerator[bytes], voice_name: str, text: str, started_at: float,
+) -> AsyncGenerator[str]:
     result = "error"
     total = 0
     try:
-        async for chunk in chunks:
+        chunk = first
+        while chunk is not None:
             total += len(chunk)
-            event = {"type": "speech.audio.delta", "audio": base64.b64encode(chunk).decode()}
-            yield f"data: {json.dumps(event)}\n\n"
+            yield _sse({"type": "speech.audio.delta", "audio": base64.b64encode(chunk).decode()})
+            chunk = await anext(rest, None)
         result = "ok"
+    except Exception:
+        logger.exception("TTS 스트리밍 합성 실패")
+        yield _sse(_error_body("tts failed", error_type="server_error", code="synthesis_failed"))
+        return
     finally:
+        await rest.aclose()
         synthesis_duration_seconds.labels(voice=voice_name, result=result).observe(
-            time.monotonic() - t0,
+            time.monotonic() - started_at,
         )
     synthesis_bytes.labels(voice=voice_name).observe(total)
-    done = {"type": "speech.audio.done", "usage": {
+    yield _sse({"type": "speech.audio.done", "usage": {
         "input_tokens": len(text), "output_tokens": total, "total_tokens": len(text) + total,
-    }}
-    yield f"data: {json.dumps(done)}\n\n"
+    }})
 
 
-# ---------------------------------------------------------------------------
-# 엔드포인트
-# ---------------------------------------------------------------------------
+class _SpeechStream(StreamingResponse):
+    def __init__(self, events: AsyncGenerator[str], chunks: AsyncGenerator[bytes]) -> None:
+        super().__init__(events, media_type="text/event-stream")
+        self._events = events
+        self._chunks = chunks
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self._events.aclose()
+                await self._chunks.aclose()
+
+
+def _sse(event: dict) -> str:
+    return f"data: {json.dumps(event)}\n\n"
+
 
 def _get_context(request: Request) -> ServiceContext:
     return request.app.state.context
@@ -300,6 +304,9 @@ async def create_speech(request: Request, body: SpeechRequest):
             "TTS 파이프라인이 초기화되지 않았습니다. pretrained 모델을 설치하세요.",
             error_type="server_error", code="service_unavailable",
         )
+
+    if ctx.synthesis_suspended:
+        return _suspended_error()
 
     logger.info(
         "TTS 요청: voice={}, emotion={}, input='{}', lang={}, speed={}, volume={}, format={}, stream={}",
@@ -319,7 +326,6 @@ async def create_speech(request: Request, body: SpeechRequest):
             error_type="server_error", code="voice_unavailable",
         )
 
-    # voice.yaml 기본값 + 요청 오버라이드
     if body.ref_audio_path and not is_within(ctx.config.voices_dir, body.ref_audio_path):
         return openai_error(
             400, "ref_audio_path 는 voices_dir 하위여야 합니다", param="ref_audio_path",
@@ -345,34 +351,26 @@ async def create_speech(request: Request, body: SpeechRequest):
 
     synthesis_chars.labels(voice=body.voice).observe(len(body.input))
 
-    t0 = time.monotonic()
+    started_at = time.monotonic()
     try:
         if is_sse:
             chunks = _synthesize_chunks(ctx, body.voice, req, media_type, volume)
-            return StreamingResponse(
-                _sse_events(chunks, body.voice, body.input),
-                media_type="text/event-stream",
-            )
+            first = await anext(chunks, None)
+            return _SpeechStream(_sse_events(first, chunks, body.voice, body.input, started_at), chunks)
 
         async with ctx.lock:
-            def _synthesize():
-                ctx.switch_voice(body.voice)
-                gen = ctx.tts.synthesize(req)
-                sr, audio_data = next(gen)
-                audio_data = _apply_volume(audio_data, volume)
-                return _pack_audio(BytesIO(), audio_data, sr, media_type).getvalue()
+            audio_bytes = await run_blocking(_synthesize_whole, ctx, body.voice, req, media_type, volume)
 
-            audio_bytes = await asyncio.to_thread(_synthesize)
-
-        elapsed = time.monotonic() - t0
-        synthesis_duration_seconds.labels(voice=body.voice, result="ok").observe(elapsed)
+        synthesis_duration_seconds.labels(voice=body.voice, result="ok").observe(time.monotonic() - started_at)
         synthesis_bytes.labels(voice=body.voice).observe(len(audio_bytes))
         return Response(audio_bytes, media_type=content_type)
 
+    except SynthesisSuspendedError:
+        return _suspended_error()
     except Exception:
         synthesis_duration_seconds.labels(
             voice=body.voice, result="error"
-        ).observe(time.monotonic() - t0)
+        ).observe(time.monotonic() - started_at)
         logger.exception("TTS 합성 실패")
         return openai_error(
             500, "tts failed", error_type="server_error", code="synthesis_failed",

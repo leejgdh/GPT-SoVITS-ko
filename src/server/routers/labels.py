@@ -3,6 +3,7 @@ from __future__ import annotations
 import mimetypes
 import os
 import tempfile
+from pathlib import Path
 
 import soundfile as sf
 from fastapi import APIRouter, Request
@@ -12,6 +13,7 @@ from pydantic import BaseModel, field_validator
 
 from src.server.context import ServiceContext
 from src.server.paths import validate_name
+from src.server.stage_access import require_idle, require_unreferenced
 
 router = APIRouter()
 
@@ -20,12 +22,7 @@ _PROJECT_ROOT = os.path.dirname(
 )
 
 
-# ---------------------------------------------------------------------------
-# Request 모델
-# ---------------------------------------------------------------------------
-
 def _reject_field_breakers(value: str) -> str:
-    """라벨 파일은 `|` 구분 + 행 단위라 이 문자가 들어가면 파일이 깨진다."""
     if "|" in value or "\n" in value or "\r" in value:
         msg = "'|' 와 개행은 사용할 수 없습니다"
         raise ValueError(msg)
@@ -45,12 +42,8 @@ class LabelUpdateRequest(BaseModel):
 
 
 class LabelStateRequest(BaseModel):
-    state: str  # pending, approved, rejected
+    state: str
 
-
-# ---------------------------------------------------------------------------
-# 라벨 유틸
-# ---------------------------------------------------------------------------
 
 _LABEL_FILE = os.path.join("step1", "04_asr", "03_vocal.list")
 
@@ -58,15 +51,10 @@ _VALID_STATES = {"pending", "approved", "rejected"}
 
 
 def get_label_path(voices_dir: str, voice_name: str) -> str:
-    """voice의 ASR 라벨 파일 경로를 반환한다."""
     return os.path.join(voices_dir, validate_name(voice_name, "voice 이름"), _LABEL_FILE)
 
 
 def read_labels(label_path: str) -> list[dict]:
-    """라벨 파일을 파싱하여 리스트로 반환한다.
-
-    각 라인 형식: audio_path|category|lang| text|state
-    """
     labels: list[dict] = []
     with open(label_path, encoding="utf-8") as f:
         for line in f:
@@ -90,7 +78,6 @@ def read_labels(label_path: str) -> list[dict]:
 
 
 def write_labels(label_path: str, labels: list[dict]) -> None:
-    """라벨 리스트를 파일에 원자적으로 쓴다."""
     dir_name = os.path.dirname(label_path)
     fd, tmp_path = tempfile.mkstemp(dir=dir_name, suffix=".tmp")
     try:
@@ -108,7 +95,6 @@ def write_labels(label_path: str, labels: list[dict]) -> None:
 
 
 def _audio_duration(path: str) -> float | None:
-    """오디오 길이(초, 소수 1자리). 상대경로면 프로젝트 루트 기준. 측정 실패 시 None."""
     if not os.path.isabs(path):
         path = os.path.join(_PROJECT_ROOT, path)
     try:
@@ -117,10 +103,6 @@ def _audio_duration(path: str) -> float | None:
     except Exception:
         return None
 
-
-# ---------------------------------------------------------------------------
-# 엔드포인트
-# ---------------------------------------------------------------------------
 
 def _get_context(request: Request) -> ServiceContext:
     return request.app.state.context
@@ -181,7 +163,6 @@ async def get_label_audio(request: Request, name: str, index: int):
         )
 
     audio_path = labels[index]["path"]
-    # 상대경로이면 프로젝트 루트 기준으로 변환
     if not os.path.isabs(audio_path):
         audio_path = os.path.join(_PROJECT_ROOT, audio_path)
 
@@ -200,6 +181,7 @@ async def update_label(
     request: Request, name: str, index: int, body: LabelUpdateRequest,
 ):
     """라벨의 텍스트(및 언어)를 수정한다."""
+    require_idle(request, name)
     ctx = _get_context(request)
     label_path = get_label_path(ctx.config.voices_dir, name)
 
@@ -248,6 +230,7 @@ async def update_label_state(
             },
         )
 
+    require_idle(request, name)
     ctx = _get_context(request)
     label_path = get_label_path(ctx.config.voices_dir, name)
 
@@ -283,6 +266,7 @@ async def update_label_state(
 @router.delete("/voices/{name}/labels/{index}")
 async def delete_label(request: Request, name: str, index: int):
     """라벨 항목과 해당 오디오 파일을 삭제한다."""
+    require_idle(request, name)
     ctx = _get_context(request)
     label_path = get_label_path(ctx.config.voices_dir, name)
 
@@ -299,12 +283,11 @@ async def delete_label(request: Request, name: str, index: int):
             content={"message": f"인덱스 범위 초과: {index} (총 {len(labels)}개)"},
         )
 
-    removed = labels.pop(index)
-
-    # 오디오 파일 삭제
-    audio_path = removed["path"]
+    audio_path = labels[index]["path"]
     if not os.path.isabs(audio_path):
         audio_path = os.path.join(_PROJECT_ROOT, audio_path)
+    require_unreferenced(Path(ctx.config.voices_dir) / name, Path(audio_path))
+    removed = labels.pop(index)
 
     audio_deleted = False
     if os.path.isfile(audio_path):

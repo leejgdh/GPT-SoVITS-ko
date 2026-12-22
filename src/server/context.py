@@ -4,24 +4,25 @@ import asyncio
 import gc
 import os
 import time
-from pathlib import Path
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
+import numpy as np
 from loguru import logger
 
 from _setup_paths import setup_gpt_sovits_paths
-from src.config.voice import VoiceProfile, scan_voices
+from src.config.voice import VoiceProfile, load_voice_profile, scan_voices
+from src.exceptions import SynthesisError, SynthesisSuspendedError, VoiceLoadError, VoiceNotFoundError
+from src.server.blocking import run_blocking
 from src.voices.workspace import remove_voice
 
 if TYPE_CHECKING:
     from src.config.config import Config
 
-# GPT_SoVITS 내부 import를 위한 경로 설정 (_setup_paths.py 단일 소스)
 setup_gpt_sovits_paths()
 
 
 def _weights_stamp(profile: VoiceProfile) -> tuple[tuple[str, float], ...]:
-    """voice 가중치 파일의 (경로, 수정 시각). 학습으로 파일이 바뀌었는지 가린다."""
     stamp = []
     for path in (profile.gpt_weights, profile.sovits_weights):
         try:
@@ -32,8 +33,6 @@ def _weights_stamp(profile: VoiceProfile) -> tuple[tuple[str, float], ...]:
 
 
 class ServiceContext:
-    """TTS 서비스 의존성 컨테이너."""
-
     def __init__(self, config: Config) -> None:
         self.config = config
         self._tts_pipeline = None
@@ -41,19 +40,17 @@ class ServiceContext:
         self._voices: dict[str, VoiceProfile] = {}
         self._current_voice: str | None = None
         self._loaded_stamp: tuple[tuple[str, float], ...] = ()
+        self._synthesis_suspended = False
         self._lock = asyncio.Lock()
         self._last_used = time.monotonic()
 
     @classmethod
     def create(cls, config: Config) -> ServiceContext:
-        """TTS 설정을 만들고 voice를 스캔한다. 모델은 첫 합성 요청이나 기본 voice 에서 올린다."""
         ctx = cls(config)
         ctx._configure_tts()
 
-        # voice 스캔
         ctx._voices = scan_voices(config.voices_dir)
 
-        # 기본 voice 로드 (available 상태인 경우만)
         if config.default_voice and ctx._tts_config is not None:
             profile = ctx._voices.get(config.default_voice)
             if profile and profile.available:
@@ -69,15 +66,9 @@ class ServiceContext:
         return ctx
 
     def _configure_tts(self) -> None:
-        """TTS 설정을 만든다. pretrained 모델이 없으면 합성을 비활성으로 둔다."""
         from GPT_SoVITS.TTS_infer_pack.TTS import TTS_Config
         from src.config.config import detect_device, detect_half
 
-        # device / is_half 가 conf.yaml 에 명시되지 않았으면 자동 감지로 채운다.
-        # (TTS_Config 기본값은 device='cpu', is_half=False 라 GPU 가 있어도 못 활용.)
-        # custom 키를 만들면 TTS_Config 가 v2Pro default 를 무시하므로 — version /
-        # weights 경로가 누락되어 assert 실패. v2Pro default 를 base 로 깔고 사용자
-        # override 를 위에 머지한다.
         tts_dict = dict(self.config.tts) if isinstance(self.config.tts, dict) else {}
         user_custom = dict(tts_dict.get("custom", {}))
         custom = {**TTS_Config.default_configs["v2Pro"], **user_custom}
@@ -98,15 +89,25 @@ class ServiceContext:
             self._tts_config.device, self._tts_config.is_half, self._tts_config.version,
         )
 
-    def _load_pipeline(self) -> None:
-        """TTS 파이프라인을 VRAM 에 올린다."""
+    def _load_pipeline(self, profile: VoiceProfile) -> None:
         from GPT_SoVITS.TTS_infer_pack.TTS import TTS
 
+        self._tts_config.t2s_weights_path = profile.gpt_weights
+        self._tts_config.vits_weights_path = profile.sovits_weights
         self._tts_pipeline = TTS(self._tts_config)
         logger.info("TTS 파이프라인 로드 완료")
 
+    @property
+    def synthesis_suspended(self) -> bool:
+        return self._synthesis_suspended
+
+    def suspend_synthesis(self) -> None:
+        self._synthesis_suspended = True
+
+    def resume_synthesis(self) -> None:
+        self._synthesis_suspended = False
+
     def release_models(self) -> None:
-        """파이프라인과 voice 가중치를 내리고 VRAM 을 반환한다. 합성 잠금 하에서 부른다."""
         if self._tts_pipeline is None:
             return
         self._tts_pipeline = None
@@ -115,7 +116,6 @@ class ServiceContext:
         logger.info("TTS 모델 unload 완료")
 
     def _forget_current_voice(self) -> None:
-        """로드된 voice 표시를 지워 다음 합성에서 가중치를 다시 올리게 한다."""
         from src.metrics import active_voice
 
         if self._current_voice:
@@ -124,15 +124,13 @@ class ServiceContext:
         self._loaded_stamp = ()
 
     async def reload_voices(self) -> int:
-        """voices_dir 를 다시 읽는다. 로드된 voice 의 가중치 파일이 바뀌었으면 다음 합성에서 다시 올린다."""
         async with self._lock:
-            return await asyncio.to_thread(self._rescan_voices)
+            return await run_blocking(self._rescan_voices)
 
     async def delete_voice(self, name: str) -> None:
-        """합성이 끝나길 기다렸다가 voice 폴더를 지우고 목록을 다시 읽는다."""
         async with self._lock:
-            await asyncio.to_thread(remove_voice, self.config.voices_dir, name)
-            await asyncio.to_thread(self._rescan_voices)
+            await run_blocking(remove_voice, self.config.voices_dir, name)
+            await run_blocking(self._rescan_voices)
 
     def _rescan_voices(self) -> int:
         fresh = scan_voices(self.config.voices_dir)
@@ -143,24 +141,21 @@ class ServiceContext:
         return len(fresh)
 
     async def unload_models(self) -> bool:
-        """합성이 끝나길 기다렸다가 모델을 내린다. 내렸으면 True."""
         async with self._lock:
             if self._tts_pipeline is None:
                 return False
-            await asyncio.to_thread(self.release_models)
+            await run_blocking(self.release_models)
             return True
 
     async def unload_if_idle(self, idle_seconds: float) -> bool:
-        """마지막 사용 후 ``idle_seconds`` 가 지났으면 모델을 내린다. 내렸으면 True."""
         async with self._lock:
             if self._tts_pipeline is None or self.idle_seconds < idle_seconds:
                 return False
-            await asyncio.to_thread(self.release_models)
+            await run_blocking(self.release_models)
             return True
 
     @property
     def idle_seconds(self) -> float:
-        """마지막 합성 요청 이후 지난 시간(초)."""
         return time.monotonic() - self._last_used
 
     @staticmethod
@@ -175,31 +170,25 @@ class ServiceContext:
 
     @property
     def tts(self):
-        """로드된 TTS 파이프라인. 내려가 있으면 None."""
         return self._tts_pipeline
 
     @property
     def tts_config(self):
-        """TTS 설정."""
         return self._tts_config
 
     @property
     def voices(self) -> dict[str, VoiceProfile]:
-        """등록된 voice 프로필 목록."""
         return self._voices
 
     @property
     def current_voice(self) -> str | None:
-        """현재 로드된 voice 이름."""
         return self._current_voice
 
     @property
     def lock(self) -> asyncio.Lock:
-        """TTS 파이프라인 동시 접근 보호용 잠금."""
         return self._lock
 
     def warmup(self) -> None:
-        """CUDA 워밍업을 위해 더미 합성을 실행한다."""
         if self._tts_pipeline is None or self._current_voice is None:
             logger.warning("워밍업 스킵: 로드된 voice 없음")
             return
@@ -220,58 +209,85 @@ class ServiceContext:
         }
 
         try:
-            for _sr, _audio in self._tts_pipeline.synthesize(req):
-                break
+            for _ in self.synthesize(self._current_voice, req):
+                pass
             logger.info("CUDA 워밍업 완료")
         except Exception as e:
             logger.warning("CUDA 워밍업 실패: {}", e)
 
     def switch_voice(self, name: str) -> None:
-        """voice를 전환한다. 파이프라인이 내려가 있으면 올리고, 가중치를 로드해 현재 voice를 업데이트."""
         from src.metrics import active_voice, voice_switch_total
 
+        if self._synthesis_suspended:
+            raise SynthesisSuspendedError("학습 작업이 GPU 를 쓰고 있어 합성할 수 없습니다")
         self._last_used = time.monotonic()
 
-        if name not in self._voices:
-            from src.exceptions import VoiceNotFoundError
-            msg = f"voice '{name}' 이(가) 등록되어 있지 않습니다"
-            raise VoiceNotFoundError(msg)
+        profile = self.get_voice_profile(name)
+        if profile is None:
+            raise VoiceNotFoundError(f"voice '{name}' 이(가) 등록되어 있지 않습니다")
 
-        if self._tts_pipeline is None:
-            self._load_pipeline()
-
-        if name == self._current_voice:
+        loaded = self._tts_pipeline is not None and name == self._current_voice
+        if loaded and _weights_stamp(profile) == self._loaded_stamp:
             logger.debug("이미 '{}' voice가 로드되어 있습니다", name)
             return
 
-        profile = self._voices[name]
         logger.info(
             "voice 전환: {} → {} (version={})",
             self._current_voice, name, profile.version,
         )
+        self._forget_current_voice()
+        try:
+            self._load_weights(profile)
+        except Exception as exc:
+            raise VoiceLoadError(f"voice '{name}' 의 가중치를 올리지 못했습니다") from exc
+        finally:
+            self._free_device_memory()
 
-        # GPT + SoVITS 가중치 로드 (voice별로 각각 학습된 모델)
-        self._tts_pipeline.init_t2s_weights(profile.gpt_weights)
-        self._tts_pipeline.init_vits_weights(profile.sovits_weights)
-
-        self._free_device_memory()
-
-        # 메트릭: 이전 voice 를 0 으로 내리고 새 voice 를 1 로.
-        if self._current_voice:
-            active_voice.labels(voice=self._current_voice).set(0)
         active_voice.labels(voice=name).set(1)
         voice_switch_total.labels(voice=name).inc()
-
         self._current_voice = name
         self._loaded_stamp = _weights_stamp(profile)
         logger.info("voice '{}' 로드 완료", name)
 
+    def _load_weights(self, profile: VoiceProfile) -> None:
+        if self._tts_pipeline is None:
+            self._load_pipeline(profile)
+            return
+        self._tts_pipeline.init_t2s_weights(profile.gpt_weights)
+        self._tts_pipeline.init_vits_weights(profile.sovits_weights)
+
+    def synthesize(self, name: str, req: dict) -> Iterator[tuple[int, np.ndarray]]:
+        self.switch_voice(name)
+        silence: tuple[int, np.ndarray] | None = None
+        try:
+            for sample_rate, audio in self._tts_pipeline.synthesize(req):
+                if silence is not None:
+                    yield silence
+                    silence = None
+                if audio.any():
+                    yield sample_rate, audio
+                else:
+                    silence = (sample_rate, audio)
+        except Exception as exc:
+            self._drop_unrecovered_pipeline()
+            raise SynthesisError(f"voice '{name}' 합성에 실패했습니다") from exc
+        if silence is not None:
+            yield silence
+
+    def _drop_unrecovered_pipeline(self) -> None:
+        if self._tts_pipeline.t2s_model is None or self._tts_pipeline.vits_model is None:
+            logger.warning("엔진이 모델을 되살리지 못해 내립니다. 다음 합성에서 다시 올립니다")
+            self.release_models()
+
     def get_voice_profile(self, name: str) -> VoiceProfile | None:
-        """voice 프로필을 반환한다."""
-        return self._voices.get(name)
+        if name not in self._voices:
+            return None
+        saved = load_voice_profile(os.path.join(self.config.voices_dir, name))
+        if saved is not None and saved.name == name:
+            self._voices[name] = saved
+        return self._voices[name]
 
     def close(self) -> None:
-        """리소스 정리."""
         if self._tts_pipeline is not None:
             self._tts_pipeline.stop()
             logger.info("TTS 파이프라인 종료")

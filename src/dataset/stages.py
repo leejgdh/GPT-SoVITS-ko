@@ -1,4 +1,3 @@
-"""열람할 수 있는 학습 단계 폴더 정의."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -11,8 +10,6 @@ _VERSION_TOKEN = "{version}"
 
 @dataclass(frozen=True)
 class Stage:
-    """voice 폴더 안의 한 단계 폴더. ``path`` 는 voice 폴더 기준 상대 경로, ``accepts`` 는 올릴 수 있는 파일 확장자(비면 올릴 수 없음)다."""
-
     key: str
     path: str
     recursive: bool
@@ -23,7 +20,6 @@ class Stage:
         return _VERSION_TOKEN in self.path
 
     def directory(self, voice_dir: Path, version: str | None) -> Path:
-        """단계 폴더의 실제 경로. 버전별 단계는 ``version`` 이 있어야 한다."""
         return voice_dir / self.path.replace(_VERSION_TOKEN, version or "")
 
 
@@ -46,6 +42,7 @@ STAGES: dict[str, Stage] = {
         Stage("gpt_weights", "step3/{version}/02_gpt_weights", recursive=False, accepts=frozenset({".ckpt"})),
         Stage("sovits_logs", "step3/{version}/03_sovits_logs", recursive=True),
         Stage("sovits_weights", "step3/{version}/04_sovits_weights", recursive=False, accepts=frozenset({".pth"})),
+        Stage("active_weights", "weights", recursive=True),
         Stage("output", "step4/{version}", recursive=False, accepts=_AUDIO),
     )
 }
@@ -54,7 +51,6 @@ _VERSION_PARENTS = ("step2", "step3", "step4")
 
 
 def voice_versions(voice_dir: Path) -> list[str]:
-    """step2 · step3 · step4 아래에 만들어진 모델 버전 폴더 이름."""
     found: set[str] = set()
     for parent in _VERSION_PARENTS:
         base = voice_dir / parent

@@ -16,7 +16,7 @@ service:
 #     device: cuda:0       # 또는 cpu
 #     is_half: true        # fp16 (GPU 메모리 절반)
 #     version: v2Pro
-#     voice_dir: data/voice/dahwi   # step3 결과에서 가중치 자동 탐색
+#     voice_dir: data/voice/dahwi
 
 # voice 디렉토리 루트 (하위에서 voice.yaml 을 스캔)
 voices_dir: "${TTS_VOICES_DIR}"

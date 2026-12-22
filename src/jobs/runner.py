@@ -1,4 +1,3 @@
-"""job 실행기 — 대기열의 job 을 하나씩 subprocess 로 돌리고 상태 · 로그를 남긴다."""
 from __future__ import annotations
 
 import asyncio
@@ -7,6 +6,7 @@ import os
 import re
 import signal
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
@@ -24,24 +24,61 @@ _STEP_DONE = re.compile(r"<<< (?P<label>.+) 완료 \((?P<seconds>\d+)초\)$")
 _STEP_FAILED = re.compile(r"<<< (?P<label>.+) 실패 \(exit=(?P<code>-?\d+)\)$")
 _READ_BYTES = 65536
 _TERMINATE_GRACE_SECONDS = 10.0
+_EXIT_POLL_SECONDS = 0.1
+_DEAD_STATES = frozenset({"Z", "X"})
 _RESTART_ERROR = "서버가 다시 시작되어 중단됐습니다"
 
 
 class ModelHost(Protocol):
-    """job 실행 앞뒤로 모델 상태를 맞추는 쪽이 갖춰야 하는 동작."""
+    def suspend_synthesis(self) -> None: ...
 
-    async def unload_models(self) -> bool:
-        """VRAM 의 모델을 내린다."""
-        ...
+    def resume_synthesis(self) -> None: ...
 
-    async def reload_voices(self) -> int:
-        """voice 폴더를 다시 읽는다."""
-        ...
+    async def unload_models(self) -> bool: ...
+
+    async def reload_voices(self) -> int: ...
+
+
+@dataclass(frozen=True)
+class _Execution:
+    task: asyncio.Task[None]
+    finished: asyncio.Event
+
+    def interrupt(self) -> None:
+        if not self.task.cancelling():
+            self.task.cancel()
+
+
+def _has_live_member(process_group: int) -> bool:
+    for stat_path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            state, _parent, group = stat_path.read_text().rpartition(")")[2].split()[:3]
+        except OSError:
+            continue
+        if int(group) == process_group and state not in _DEAD_STATES:
+            return True
+    return False
+
+
+async def _wait_group_exit(process: asyncio.subprocess.Process, grace_seconds: float) -> bool:
+    deadline = time.monotonic() + grace_seconds
+    while process.returncode is None or _has_live_member(process.pid):
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(_EXIT_POLL_SECONDS)
+    return True
+
+
+async def _terminate(process: asyncio.subprocess.Process) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, sig)
+        if await _wait_group_exit(process, _TERMINATE_GRACE_SECONDS):
+            return
+    logger.error("job 프로세스가 종료되지 않았습니다: pid={}", process.pid)
 
 
 class JobRunner:
-    """단일 worker 로 job 을 순서대로 실행한다. GPU 를 한 job 이 쓰도록 동시에 하나만 돌린다."""
-
     def __init__(self, store: JobStore, host: ModelHost, project_root: Path, voices_dir: str) -> None:
         self._store = store
         self._host = host
@@ -50,16 +87,10 @@ class JobRunner:
         self._jobs: dict[str, Job] = {}
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._worker: asyncio.Task[None] | None = None
-        self._process: asyncio.subprocess.Process | None = None
-        self._running_id: str | None = None
-        self._cancel_requested: set[str] = set()
-        self._finished: dict[str, asyncio.Event] = {}
+        self._execution: _Execution | None = None
         self._stopping = False
 
-    # ── 생명주기 ─────────────────────────────────────────────────────
-
     def start(self) -> None:
-        """저장된 job 을 읽고 worker 를 시작한다. 이전 실행에서 끝나지 못한 job 은 중단 처리한다."""
         for job in self._store.load_all():
             if job.active:
                 self._finish(job, INTERRUPTED, error=_RESTART_ERROR)
@@ -67,17 +98,16 @@ class JobRunner:
         self._worker = asyncio.create_task(self._work())
 
     async def stop(self) -> None:
-        """실행 중인 job 을 중단하고 worker 를 멈춘다."""
         self._stopping = True
-        if self._process is not None:
-            await self._terminate(self._process)
-        if self._worker is not None:
+        if self._worker is None:
+            return
+        if self._execution is None:
             self._worker.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._worker
-            self._worker = None
-
-    # ── 조회 · 등록 · 취소 ───────────────────────────────────────────
+        else:
+            self._execution.interrupt()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._worker
+        self._worker = None
 
     @property
     def store(self) -> JobStore:
@@ -87,7 +117,6 @@ class JobRunner:
         return self._jobs.get(job_id)
 
     def list_jobs(self, voice: str | None, status: str | None) -> list[Job]:
-        """최근 등록순(내림차순) 목록. ``voice`` · ``status`` 로 거른다."""
         jobs = [
             j for j in self._jobs.values()
             if (voice is None or j.voice == voice) and (status is None or j.status == status)
@@ -95,74 +124,80 @@ class JobRunner:
         return sorted(jobs, key=lambda j: j.created_at, reverse=True)
 
     def is_voice_busy(self, voice: str) -> bool:
-        """그 voice 의 대기 중이거나 실행 중인 job 이 있는가."""
         return any(j.voice == voice and j.active for j in self._jobs.values())
 
     def submit(self, voice: str, kind: str, params: dict) -> Job:
-        """job 을 대기열에 올린다. ``kind`` 와 ``params`` 는 검증을 마친 값이어야 한다."""
         job = Job(
             id=uuid4().hex[:12], voice=voice, kind=kind, params=params,
             status=QUEUED, created_at=time.time(),
         )
-        self._jobs[job.id] = job
         self._store.save(job)
+        self._jobs[job.id] = job
         self._queue.put_nowait(job.id)
         logger.info("job 등록: id={} voice={} kind={}", job.id, voice, kind)
         return job
 
     async def cancel(self, job_id: str) -> Job | None:
-        """대기 중인 job 은 바로, 실행 중인 job 은 프로세스를 종료해 취소한다. 종료 상태가 기록된 뒤 돌려준다."""
         job = self._jobs.get(job_id)
         if job is None or not job.active:
             return job
-        self._cancel_requested.add(job_id)
         if job.status == QUEUED:
             self._finish(job, CANCELED)
-        elif self._process is not None and self._running_id == job_id:
-            finished = self._finished.setdefault(job_id, asyncio.Event())
-            await self._terminate(self._process)
-            await finished.wait()
+        elif (execution := self._execution) is not None:
+            execution.interrupt()
+            await execution.finished.wait()
         return job
 
-    # ── 실행 ─────────────────────────────────────────────────────────
-
     async def _work(self) -> None:
-        while True:
+        while not self._stopping:
             job = self._jobs[await self._queue.get()]
-            if job.status != QUEUED:
-                continue
-            try:
+            if job.status == QUEUED:
                 await self._run(job)
-            except Exception:
-                logger.exception("job 실행 실패: {}", job.id)
-                self._finish(job, FAILED, error="실행 중 오류가 발생했습니다")
 
     async def _run(self, job: Job) -> None:
         kind = KINDS[job.kind]
         job.status = RUNNING
         job.started_at = time.time()
-        self._store.save(job)
-        self._running_id = job.id
+        self._persist(job)
+        if kind.uses_gpu:
+            self._host.suspend_synthesis()
+        task = asyncio.create_task(self._execute(job, kind))
+        self._execution = _Execution(task=task, finished=asyncio.Event())
         try:
-            await self._host.unload_models()
-            process = await self._spawn(job, kind)
-            self._process = process
-            logger.info("job 시작: id={} pid={}", job.id, process.pid)
-            await self._pump_output(job, process)
-            code = await process.wait()
+            await asyncio.wait({task})
+            if job.exit_code is not None:
+                await self._refresh_voices()
         finally:
-            self._process = None
-            self._running_id = None
+            if kind.uses_gpu:
+                self._host.resume_synthesis()
+            status, error = self._outcome(job, task)
+            self._finish(job, status, error=error)
+            self._execution.finished.set()
+            self._execution = None
 
-        if self._stopping:
-            self._finish(job, INTERRUPTED, error=_RESTART_ERROR, exit_code=code)
-        elif job.id in self._cancel_requested:
-            self._finish(job, CANCELED, exit_code=code)
-        elif code == 0:
-            self._finish(job, SUCCEEDED, exit_code=code)
-        else:
-            self._finish(job, FAILED, exit_code=code, error=f"종료 코드 {code}")
-        await self._refresh_voices()
+    def _outcome(self, job: Job, task: asyncio.Task[None]) -> tuple[str, str | None]:
+        if task.cancelled():
+            return (INTERRUPTED, _RESTART_ERROR) if self._stopping else (CANCELED, None)
+        if (error := task.exception()) is not None:
+            logger.opt(exception=error).error("job 실행 실패: {}", job.id)
+            return FAILED, "실행 중 오류가 발생했습니다"
+        if job.exit_code != 0:
+            return FAILED, f"종료 코드 {job.exit_code}"
+        return SUCCEEDED, None
+
+    async def _execute(self, job: Job, kind: JobKind) -> None:
+        if kind.uses_gpu:
+            await self._host.unload_models()
+        process = await self._spawn(job, kind)
+        logger.info("job 시작: id={} pid={}", job.id, process.pid)
+        try:
+            await self._pump_output(job, process)
+            await process.wait()
+        except BaseException:
+            await _terminate(process)
+            raise
+        finally:
+            job.exit_code = process.returncode
 
     async def _spawn(self, job: Job, kind: JobKind) -> asyncio.subprocess.Process:
         voice_dir = self._voice_dir(job.voice)
@@ -181,7 +216,6 @@ class JobRunner:
         return os.path.join(self._voices_dir, voice)
 
     async def _pump_output(self, job: Job, process: asyncio.subprocess.Process) -> None:
-        """출력을 로그 파일에 쌓고, 줄 단위로 단계 표식을 읽어 상태에 반영한다."""
         assert process.stdout is not None
         partial = ""
         with open(self._store.log_path(job.id), "a", encoding="utf-8") as log:
@@ -191,11 +225,10 @@ class JobRunner:
                 log.flush()
                 *lines, partial = (partial + text).split("\n")
                 if any([self._track_step(job, line) for line in lines]):
-                    self._store.save(job)
+                    self._persist(job)
 
     @staticmethod
     def _track_step(job: Job, line: str) -> bool:
-        """단계 표식 줄이면 job.steps 를 갱신하고 True."""
         line = line.rstrip()
         if m := _STEP_START.search(line):
             job.steps.append(JobStep(label=m["label"], status=RUNNING))
@@ -211,15 +244,11 @@ class JobRunner:
                 return True
         return False
 
-    async def _terminate(self, process: asyncio.subprocess.Process) -> None:
-        """프로세스 그룹에 종료를 보내고, 유예 시간이 지나도 남아 있으면 강제 종료한다."""
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGTERM)
+    def _persist(self, job: Job) -> None:
         try:
-            await asyncio.wait_for(process.wait(), _TERMINATE_GRACE_SECONDS)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+            self._store.save(job)
+        except Exception:
+            logger.exception("job 상태 저장 실패: {}", job.id)
 
     async def _refresh_voices(self) -> None:
         try:
@@ -227,16 +256,12 @@ class JobRunner:
         except Exception:
             logger.exception("job 종료 후 voice 재스캔 실패")
 
-    def _finish(self, job: Job, status: str, *, error: str | None = None, exit_code: int | None = None) -> None:
+    def _finish(self, job: Job, status: str, *, error: str | None = None) -> None:
         job.status = status
         job.finished_at = time.time()
         job.error = error
-        job.exit_code = exit_code
-        self._store.save(job)
-        self._cancel_requested.discard(job.id)
-        if (finished := self._finished.pop(job.id, None)) is not None:
-            finished.set()
+        self._persist(job)
         if job.started_at is not None:
             jobs_total.labels(kind=job.kind, result=status).inc()
             job_duration_seconds.labels(kind=job.kind, result=status).observe(job.finished_at - job.started_at)
-        logger.info("job 종료: id={} status={} exit={}", job.id, status, exit_code)
+        logger.info("job 종료: id={} status={} exit={}", job.id, status, job.exit_code)

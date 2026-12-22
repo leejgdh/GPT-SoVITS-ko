@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import os
 import shutil
+from dataclasses import replace
 
-from fastapi import APIRouter, Request, UploadFile, File, Form
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel
 
-from src.config.voice import EmotionRef, save_voice_yaml
+from src.config.voice import EmotionRef, VoiceProfile, save_voice_profile
 from src.server.context import ServiceContext
 from src.server.paths import validate_name
 from src.server.routers.labels import get_label_path, read_labels
+from src.server.stage_access import require_idle
 
 router = APIRouter()
 
@@ -20,20 +22,22 @@ _PROJECT_ROOT = os.path.dirname(
 )
 
 
-# ---------------------------------------------------------------------------
-# Request 모델
-# ---------------------------------------------------------------------------
-
 class EmotionMapRequest(BaseModel):
-    label_index: int  # 03_vocal.list의 라벨 인덱스
+    label_index: int
 
-
-# ---------------------------------------------------------------------------
-# 엔드포인트
-# ---------------------------------------------------------------------------
 
 def _get_context(request: Request) -> ServiceContext:
     return request.app.state.context
+
+
+def _require_trained(profile: VoiceProfile) -> None:
+    if not profile.available:
+        raise HTTPException(409, detail=f"voice '{profile.name}' 은(는) 학습이 끝나지 않아 감정을 등록할 수 없습니다")
+
+
+def _replace_emotions(profile: VoiceProfile, voice_dir: str, emotions: dict[str, EmotionRef]) -> None:
+    save_voice_profile(voice_dir, replace(profile, emotions=emotions))
+    profile.emotions = emotions
 
 
 @router.get("/voices/{name}/emotions")
@@ -74,7 +78,9 @@ async def set_emotion(
             content={"message": f"voice '{name}' not found"},
         )
 
-    # 라벨에서 audio/text 가져오기
+    require_idle(request, name)
+    _require_trained(profile)
+
     label_path = get_label_path(ctx.config.voices_dir, name)
     if not os.path.isfile(label_path):
         return JSONResponse(
@@ -95,33 +101,12 @@ async def set_emotion(
     label = labels[body.label_index]
     voice_dir = os.path.join(ctx.config.voices_dir, name)
 
-    # 프로필에 감정 추가/갱신
     ref_audio_path = label["path"]
     if not os.path.isabs(ref_audio_path):
         ref_audio_path = os.path.join(_PROJECT_ROOT, ref_audio_path)
 
-    profile.emotions[emotion] = EmotionRef(
-        ref_audio=ref_audio_path,
-        ref_text=label["text"],
-    )
-
-    # voice.yaml 저장 (상대경로로 변환)
-    emotions_data = {
-        emo_name: {
-            "ref_audio": os.path.relpath(emo.ref_audio, voice_dir),
-            "ref_text": emo.ref_text,
-        }
-        for emo_name, emo in profile.emotions.items()
-    }
-    save_voice_yaml(
-        voice_dir,
-        name=profile.name,
-        version=profile.version,
-        ref_lang=profile.ref_lang,
-        gpt_weights=profile.gpt_weights,
-        sovits_weights=profile.sovits_weights,
-        emotions=emotions_data,
-    )
+    emotions = {**profile.emotions, emotion: EmotionRef(ref_audio=ref_audio_path, ref_text=label["text"])}
+    _replace_emotions(profile, voice_dir, emotions)
 
     logger.info(
         "감정 매핑: voice={}, emotion={}, audio={}",
@@ -147,6 +132,8 @@ async def delete_emotion(request: Request, name: str, emotion: str):
             content={"message": f"voice '{name}' not found"},
         )
 
+    require_idle(request, name)
+
     if emotion not in profile.emotions:
         return JSONResponse(
             status_code=404,
@@ -159,25 +146,9 @@ async def delete_emotion(request: Request, name: str, emotion: str):
             content={"message": "default 감정은 마지막 하나일 때 삭제할 수 없습니다"},
         )
 
-    del profile.emotions[emotion]
     voice_dir = os.path.join(ctx.config.voices_dir, name)
-
-    emotions_data = {
-        emo_name: {
-            "ref_audio": os.path.relpath(emo.ref_audio, voice_dir),
-            "ref_text": emo.ref_text,
-        }
-        for emo_name, emo in profile.emotions.items()
-    }
-    save_voice_yaml(
-        voice_dir,
-        name=profile.name,
-        version=profile.version,
-        ref_lang=profile.ref_lang,
-        gpt_weights=profile.gpt_weights,
-        sovits_weights=profile.sovits_weights,
-        emotions=emotions_data,
-    )
+    emotions = {key: ref for key, ref in profile.emotions.items() if key != emotion}
+    _replace_emotions(profile, voice_dir, emotions)
 
     logger.info("감정 삭제: voice={}, emotion={}", name, emotion)
 
@@ -205,7 +176,9 @@ async def upload_emotion_ref(
             content={"message": f"voice '{name}' not found"},
         )
 
-    # 파일 저장: data/voice/{name}/ref_emotions/{emotion}_{filename}
+    require_idle(request, name)
+    _require_trained(profile)
+
     validate_name(emotion, "감정 이름")
     filename = validate_name(os.path.basename(file.filename or ""), "파일명")
     voice_dir = os.path.join(ctx.config.voices_dir, name)
@@ -217,29 +190,8 @@ async def upload_emotion_ref(
     with open(dest, "wb") as f:
         shutil.copyfileobj(file.file, f)
 
-    # 프로필에 감정 매핑
-    profile.emotions[emotion] = EmotionRef(
-        ref_audio=dest,
-        ref_text=ref_text,
-    )
-
-    # voice.yaml 저장
-    emotions_data = {
-        emo_name: {
-            "ref_audio": os.path.relpath(emo.ref_audio, voice_dir),
-            "ref_text": emo.ref_text,
-        }
-        for emo_name, emo in profile.emotions.items()
-    }
-    save_voice_yaml(
-        voice_dir,
-        name=profile.name,
-        version=profile.version,
-        ref_lang=profile.ref_lang,
-        gpt_weights=profile.gpt_weights,
-        sovits_weights=profile.sovits_weights,
-        emotions=emotions_data,
-    )
+    emotions = {**profile.emotions, emotion: EmotionRef(ref_audio=dest, ref_text=ref_text)}
+    _replace_emotions(profile, voice_dir, emotions)
 
     logger.info(
         "감정 레퍼런스 업로드: voice={}, emotion={}, file={}",

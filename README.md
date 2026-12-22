@@ -159,7 +159,8 @@ step1/04_asr/
 step2/{version}/                    (전처리 피처)
   ↓ s1_train (GPT AR) + s2_train (SoVITS)
 step3/{version}/                    (학습 weight)
-  ↓ inference_cli + voice.yaml 생성
+  ↓ 검증 합성이 성공하면 weight 를 복사하고 voice.yaml 을 갱신
+weights/{version}-{등록 시각}/       (합성에 쓰는 weight)
 voice.yaml (available: true)
 ```
 
@@ -286,8 +287,8 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 name: {agent_id}
 version: v2Pro
 ref_lang: ko
-gpt_weights: step3/v2Pro/02_gpt_weights/{agent_id}-e5.ckpt
-sovits_weights: step3/v2Pro/04_sovits_weights/{agent_id}_e4_s152.pth
+gpt_weights: weights/v2Pro-{등록 시각}/{agent_id}-e5.ckpt
+sovits_weights: weights/v2Pro-{등록 시각}/{agent_id}_e4_s152.pth
 available: true
 emotions:
   default:

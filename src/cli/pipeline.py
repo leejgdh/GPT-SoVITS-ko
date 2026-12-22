@@ -1,4 +1,3 @@
-"""파이프라인 step 실행 로직 + step/pipeline 커맨드."""
 from __future__ import annotations
 
 import argparse
@@ -8,19 +7,19 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
+import soundfile as sf
 from loguru import logger
 
 from src.cli.logger import LOG_DIR, setup_logger
-from src.config.config import find_latest_weight
+from src.config.voice import EmotionRef, VoiceProfile, load_voice_profile
 from src.exceptions import CleanupError
 from src.voices.cleanup import execute_cleanup, human_size, plan_cleanup
+from src.voices.weights import WeightPair, activate_weights, find_trained_weights, move_active_out_of_training
 from src.voices.workspace import ensure_voice_yaml
 
-# ---------------------------------------------------------------------------
-# 상수
-# ---------------------------------------------------------------------------
 
 _PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 
@@ -34,13 +33,8 @@ _SOVITS_TRAIN_SCRIPT = {
 
 _SV_VERSIONS = {"v2Pro", "v2ProPlus"}
 
-# ---------------------------------------------------------------------------
-# 헬퍼
-# ---------------------------------------------------------------------------
-
 
 def _run(cmd: list[str], label: str) -> None:
-    """서브프로세스를 실행하고, 실패 시 즉시 종료한다."""
     logger.info(">>> {} 시작", label)
     t0 = time.time()
     result = subprocess.run(cmd, cwd=_PROJECT_ROOT)
@@ -77,29 +71,56 @@ def _find_ref_text(voice_dir: str, ref_audio: str) -> str | None:
     return None
 
 
-def _save_voice_yaml(
-    voice_dir: str, version: str,
-    ref_audio: str, ref_text: str, ref_lang: str,
-) -> None:
-    from src.config.voice import save_voice_yaml
+@dataclass(frozen=True)
+class _Reference:
+    audio: str
+    text: str
+    lang: str
 
-    step3 = os.path.join(voice_dir, "step3", version)
-    gpt_weights = find_latest_weight(os.path.join(step3, "02_gpt_weights"), "*.ckpt")
-    sovits_weights = find_latest_weight(os.path.join(step3, "04_sovits_weights"), "*.pth")
 
-    if gpt_weights is None or sovits_weights is None:
-        logger.warning("가중치를 찾을 수 없어 voice.yaml을 생성하지 않습니다")
-        return
+def _find_reference(
+    voice_dir: str, registered: VoiceProfile, ref_audio: str | None, ref_text: str | None, ref_lang: str,
+) -> _Reference:
+    default = registered.emotions.get("default")
+    if ref_audio is None and ref_text is None and default is not None and os.path.isfile(default.ref_audio):
+        return _Reference(audio=default.ref_audio, text=default.ref_text, lang=registered.ref_lang)
 
-    save_voice_yaml(
-        voice_dir,
+    audio = ref_audio or _find_ref_audio(voice_dir)
+    if audio is None:
+        logger.error("참조 오디오를 찾을 수 없습니다. --ref-audio를 지정하세요.")
+        sys.exit(1)
+    text = ref_text or _find_ref_text(voice_dir, audio)
+    if text is None:
+        logger.error("참조 텍스트를 찾을 수 없습니다. --ref-text를 지정하세요.")
+        sys.exit(1)
+    return _Reference(audio=audio, text=text, lang=ref_lang)
+
+
+def _require_audible(path: str) -> None:
+    if not os.path.isfile(path):
+        logger.error("검증 합성 결과가 없습니다: {}", path)
+        sys.exit(1)
+    samples, _ = sf.read(path, dtype="int16")
+    if not samples.any():
+        logger.error("검증 합성 결과가 무음입니다. 합성에 실패한 가중치는 등록하지 않습니다: {}", path)
+        sys.exit(1)
+
+
+def _trained_profile(
+    voice_dir: str, version: str, registered: VoiceProfile, weights: WeightPair, reference: _Reference,
+) -> VoiceProfile:
+    emotions = dict(registered.emotions)
+    default = emotions.get("default")
+    if default is None or not os.path.isfile(default.ref_audio):
+        emotions["default"] = EmotionRef(ref_audio=reference.audio, ref_text=reference.text)
+    return VoiceProfile(
         name=os.path.basename(os.path.abspath(voice_dir)),
         version=version,
-        ref_audio=ref_audio,
-        ref_text=ref_text,
-        ref_lang=ref_lang,
-        gpt_weights=gpt_weights,
-        sovits_weights=sovits_weights,
+        ref_lang=registered.ref_lang if registered.emotions else reference.lang,
+        gpt_weights=weights.gpt,
+        sovits_weights=weights.sovits,
+        available=True,
+        emotions=emotions,
     )
 
 
@@ -108,16 +129,6 @@ def _clean_step_dir(voice_dir: str, step: str, version: str, label: str) -> None
     if os.path.exists(step_dir):
         logger.info("기존 {} 결과 삭제: {}", label, step_dir)
         shutil.rmtree(step_dir)
-
-
-# ---------------------------------------------------------------------------
-# step 실행 함수
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# 개별 실행 함수
-# ---------------------------------------------------------------------------
 
 
 def run_denoise(voice_dir: str) -> None:
@@ -141,7 +152,6 @@ def run_asr(voice_dir: str) -> None:
 
 
 def run_classify(voice_dir: str, config_path: str = "config.yaml") -> None:
-    """vocal.list의 pending 상태를 Voice Checker CNN으로 재분류한다."""
     from src.config.config import load_config
 
     config = load_config(Path(config_path))
@@ -154,7 +164,6 @@ def run_classify(voice_dir: str, config_path: str = "config.yaml") -> None:
         logger.warning("Voice Checker 모델 없음: {} — classify 건너뜀", model_path)
         return
 
-    # voice-checker predictor 로드
     vc_root = os.path.join(_PROJECT_ROOT, "tools", "voice-checker")
     if vc_root not in sys.path:
         sys.path.insert(0, vc_root)
@@ -162,7 +171,6 @@ def run_classify(voice_dir: str, config_path: str = "config.yaml") -> None:
 
     predictor = VoiceQualityPredictor(model_path, config.voice_checker)
 
-    # vocal.list 읽기
     asr_dir = os.path.join(voice_dir, "step1", "04_asr")
     list_files = glob.glob(os.path.join(asr_dir, "*.list"))
     if not list_files:
@@ -249,11 +257,6 @@ def run_train_sovits(
     _run(cmd, "SoVITS train")
 
 
-# ---------------------------------------------------------------------------
-# step 묶음 실행 함수
-# ---------------------------------------------------------------------------
-
-
 def run_step1(voice_dir: str, config_path: str = "config.yaml") -> None:
     ensure_voice_yaml(voice_dir)
     run_denoise(voice_dir)
@@ -276,6 +279,7 @@ def run_step3(
     voice_dir: str, version: str,
     epochs: int | None = None, batch_size: int | None = None,
 ) -> None:
+    move_active_out_of_training(voice_dir, version)
     _clean_step_dir(voice_dir, "step3", version, "학습")
     run_train_gpt(voice_dir, version, epochs, batch_size)
     run_train_sovits(voice_dir, version, epochs, batch_size)
@@ -286,39 +290,32 @@ def run_step4(
     ref_audio: str | None = None, ref_text: str | None = None,
     ref_lang: str = "ko",
 ) -> None:
-    py = sys.executable
+    weights = find_trained_weights(voice_dir, version)
+    if weights is None:
+        logger.error("학습된 가중치를 찾을 수 없습니다: {} (version={})", voice_dir, version)
+        sys.exit(1)
+    registered = load_voice_profile(voice_dir) or VoiceProfile(name="")
+    reference = _find_reference(voice_dir, registered, ref_audio, ref_text, ref_lang)
+
     _clean_step_dir(voice_dir, "step4", version, "추론")
-
-    ref_audio = ref_audio or _find_ref_audio(voice_dir)
-    if ref_audio is None:
-        logger.error("참조 오디오를 찾을 수 없습니다. --ref-audio를 지정하세요.")
-        sys.exit(1)
-
-    ref_text = ref_text or _find_ref_text(voice_dir, ref_audio)
-    if ref_text is None:
-        logger.error("참조 텍스트를 찾을 수 없습니다. --ref-text를 지정하세요.")
-        sys.exit(1)
-
-    _run([py, "scripts/inference/inference_cli.py",
-          "--voice-dir", voice_dir, "--version", version,
-          "--ref-audio", ref_audio,
-          "--ref-text", ref_text,
-          "--text", output_text],
+    output = os.path.join(voice_dir, "step4", version, "output.wav")
+    _run([sys.executable, "scripts/inference/inference_cli.py",
+          "--version", version,
+          "--gpt-weights", weights.gpt,
+          "--sovits-weights", weights.sovits,
+          "--ref-audio", reference.audio,
+          "--ref-text", reference.text,
+          "--ref-lang", reference.lang,
+          "--text", output_text,
+          "--output", output],
          "Step4 inference")
+    _require_audible(output)
 
-    _save_voice_yaml(voice_dir, version, ref_audio, ref_text, ref_lang)
-
-
-# ---------------------------------------------------------------------------
-# CLI 커맨드
-# ---------------------------------------------------------------------------
+    activate_weights(voice_dir, _trained_profile(voice_dir, version, registered, weights, reference))
 
 
 def _log_step(name: str, args: argparse.Namespace):
     setup_logger(name, level="DEBUG" if args.verbose else "INFO")
-
-
-# ── 하위 커맨드 ──
 
 
 def cmd_denoise(args: argparse.Namespace) -> None:
@@ -368,15 +365,14 @@ def cmd_get_semantic(args: argparse.Namespace) -> None:
 
 def cmd_train_gpt(args: argparse.Namespace) -> None:
     _log_step("train-gpt", args)
+    move_active_out_of_training(args.voice_dir, args.version)
     run_train_gpt(args.voice_dir, args.version, args.epochs, args.batch_size)
 
 
 def cmd_train_sovits(args: argparse.Namespace) -> None:
     _log_step("train-sovits", args)
+    move_active_out_of_training(args.voice_dir, args.version)
     run_train_sovits(args.voice_dir, args.version, args.epochs, args.batch_size)
-
-
-# ── step 묶음 커맨드 ──
 
 
 def cmd_step1(args: argparse.Namespace) -> None:
