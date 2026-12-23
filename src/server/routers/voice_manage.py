@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from src.exceptions import (
     CleanupError,
@@ -17,6 +17,7 @@ from src.exceptions import (
     VoiceExistsError,
 )
 from src.server.context import ServiceContext
+from src.server.deletion import DeleteResult, delete_each
 from src.server.paths import validate_name
 from src.server.stage_access import require_idle, require_unreferenced, stage_dir_of, stage_of, voice_dir_of
 from src.voices.cleanup import CleanupPlan, execute_cleanup, plan_cleanup
@@ -37,6 +38,14 @@ class CreateVoiceRequest(BaseModel):
             msg = "이름은 영문자·숫자·'-'·'_' 로 64자 이내여야 합니다"
             raise ValueError(msg)
         return v
+
+
+class VoicesDelete(BaseModel):
+    names: list[str] = Field(min_length=1, max_length=200)
+
+
+class StageFilesDelete(BaseModel):
+    files: list[str] = Field(min_length=1, max_length=1000)
 
 
 class VoiceCreated(BaseModel):
@@ -104,12 +113,16 @@ async def reload_voices(request: Request) -> VoicesReloaded:
     return VoicesReloaded(voices=await _context(request).reload_voices())
 
 
-@router.delete("/voices/{name}", status_code=204)
-async def delete_voice_endpoint(request: Request, name: str) -> None:
-    """voice 를 학습 자료 · 산출물째 지운다. 대기 중이거나 실행 중인 job 이 있으면 지우지 않는다."""
-    voice_dir_of(request, name)
-    require_idle(request, name)
-    await _context(request).delete_voice(name)
+@router.delete("/voices", response_model=DeleteResult)
+async def delete_voices(request: Request, body: VoicesDelete) -> DeleteResult:
+    """voice 들을 학습 자료 · 산출물째 지운다. 없거나 대기 · 실행 중인 job 이 있는 voice 는 지우지 않고 ``failed`` 에 담는다."""
+
+    async def delete(name: str) -> None:
+        voice_dir_of(request, name)
+        require_idle(request, name)
+        await _context(request).delete_voice(name)
+
+    return await delete_each(body.names, delete)
 
 
 @router.post("/voices/{name}/dataset/{stage}/files", response_model=FilesUploaded)
@@ -146,20 +159,29 @@ async def upload_stage_files(
     return FilesUploaded(saved=saved)
 
 
-@router.delete("/voices/{name}/dataset/{stage}/files/{filename}", status_code=204)
-async def delete_stage_file(request: Request, name: str, stage: str, filename: str, version: str | None = None) -> None:
-    """학습 단계 폴더의 파일을 지운다. 잘라낸 음성이면 음성 인식 목록에서 그 파일의 줄도 지운다."""
+@router.delete("/voices/{name}/dataset/{stage}/files", response_model=DeleteResult)
+async def delete_stage_files(
+    request: Request, name: str, stage: str, body: StageFilesDelete, version: str | None = None,
+) -> DeleteResult:
+    """학습 단계 폴더의 파일들을 지운다. 잘라낸 음성이면 음성 인식 목록에서 그 파일의 줄도 지운다.
+
+    없거나 합성이 쓰고 있는 파일은 지우지 않고 ``failed`` 에 담는다.
+    """
     voice_dir = voice_dir_of(request, name)
     spec = stage_of(stage)
     if not spec.accepts:
         raise HTTPException(400, detail=f"단계 '{stage}' 의 파일은 지울 수 없습니다")
     require_idle(request, name)
     directory = stage_dir_of(voice_dir, spec, version)
-    require_unreferenced(voice_dir, directory / validate_name(filename, "파일명"))
-    if not await asyncio.to_thread(remove_stage_file, directory, filename):
-        raise HTTPException(404, detail=f"파일 없음: {filename}")
-    if stage == "vocal":
-        await asyncio.to_thread(remove_vocal_label, voice_dir, filename)
+
+    async def delete(filename: str) -> None:
+        require_unreferenced(voice_dir, directory / validate_name(filename, "파일명"))
+        if not await asyncio.to_thread(remove_stage_file, directory, filename):
+            raise HTTPException(404, detail=f"파일 없음: {filename}")
+        if stage == "vocal":
+            await asyncio.to_thread(remove_vocal_label, voice_dir, filename)
+
+    return await delete_each(body.files, delete)
 
 
 @router.post("/voices/{name}/cleanup", response_model=CleanupResult)

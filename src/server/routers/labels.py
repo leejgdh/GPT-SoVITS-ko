@@ -6,12 +6,13 @@ import tempfile
 from pathlib import Path
 
 import soundfile as sf
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from loguru import logger
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from src.server.context import ServiceContext
+from src.server.deletion import DeleteResult, delete_each
 from src.server.paths import validate_name
 from src.server.stage_access import require_idle, require_unreferenced
 
@@ -43,6 +44,10 @@ class LabelUpdateRequest(BaseModel):
 
 class LabelStateRequest(BaseModel):
     state: str
+
+
+class LabelsDelete(BaseModel):
+    audio_files: list[str] = Field(min_length=1, max_length=1000)
 
 
 _LABEL_FILE = os.path.join("step1", "04_asr", "03_vocal.list")
@@ -263,46 +268,26 @@ async def update_label_state(
     })
 
 
-@router.delete("/voices/{name}/labels/{index}")
-async def delete_label(request: Request, name: str, index: int):
-    """라벨 항목과 해당 오디오 파일을 삭제한다."""
+@router.delete("/voices/{name}/labels", response_model=DeleteResult)
+async def delete_labels(request: Request, name: str, body: LabelsDelete) -> DeleteResult:
+    """라벨들을 그 오디오 파일과 함께 삭제한다. 목록에 없거나 합성이 쓰고 있는 음성은 지우지 않고 ``failed`` 에 담는다."""
     require_idle(request, name)
     ctx = _get_context(request)
     label_path = get_label_path(ctx.config.voices_dir, name)
-
     if not os.path.isfile(label_path):
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"라벨 파일을 찾을 수 없습니다: {name}"},
-        )
+        raise HTTPException(404, detail=f"라벨 파일을 찾을 수 없습니다: {name}")
 
-    labels = read_labels(label_path)
-    if index < 0 or index >= len(labels):
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"인덱스 범위 초과: {index} (총 {len(labels)}개)"},
-        )
+    async def delete(audio_file: str) -> None:
+        labels = read_labels(label_path)
+        targets = {lb["path"] for lb in labels if os.path.basename(lb["path"]) == audio_file}
+        if not targets:
+            raise HTTPException(404, detail=f"라벨을 찾을 수 없습니다: {audio_file}")
+        paths = [Path(_PROJECT_ROOT, target) for target in targets]
+        for path in paths:
+            require_unreferenced(Path(ctx.config.voices_dir) / name, path)
+        for path in paths:
+            path.unlink(missing_ok=True)
+        write_labels(label_path, [lb for lb in labels if lb["path"] not in targets])
+        logger.info("라벨 삭제: voice={}, audio_file={}", name, audio_file)
 
-    audio_path = labels[index]["path"]
-    if not os.path.isabs(audio_path):
-        audio_path = os.path.join(_PROJECT_ROOT, audio_path)
-    require_unreferenced(Path(ctx.config.voices_dir) / name, Path(audio_path))
-    removed = labels.pop(index)
-
-    audio_deleted = False
-    if os.path.isfile(audio_path):
-        os.remove(audio_path)
-        audio_deleted = True
-
-    write_labels(label_path, labels)
-    logger.info(
-        "라벨 삭제: voice={}, index={}, audio_deleted={}",
-        name, index, audio_deleted,
-    )
-
-    return JSONResponse(content={
-        "message": "삭제 완료",
-        "removed_text": removed["text"],
-        "audio_deleted": audio_deleted,
-        "remaining": len(labels),
-    })
+    return await delete_each(body.audio_files, delete)

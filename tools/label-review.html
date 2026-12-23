@@ -786,13 +786,16 @@ function updateCountsFromLabels() {
   updateCounts(counts);
 }
 
-// ── 라벨 삭제 ──
+function deleteLabelFiles(targets) {
+  return api('DELETE', `/voices/${currentVoice}/labels`, { audio_files: targets.map(l => l.audio_file) });
+}
 
 async function deleteLabel(index) {
   if (!confirm(`#${index} 라벨을 삭제하시겠습니까?\n오디오 파일도 함께 삭제됩니다.`)) return;
   try {
-    await api('DELETE', `/voices/${currentVoice}/labels/${index}`);
-    toast(`#${index} 삭제됨`);
+    const result = await deleteLabelFiles([labels.find(l => l.index === index)]);
+    if (result.failed.length) toast(result.failed[0].detail, 'error');
+    else toast(`#${index} 삭제됨`);
     loadLabels();
   } catch {
     toast('삭제 실패', 'error');
@@ -809,19 +812,14 @@ async function deleteEmptyLabels() {
   }
   if (!confirm(`빈 텍스트 ${empties.length}개를 삭제하시겠습니까?\n오디오 파일도 함께 삭제됩니다.`)) return;
 
-  // 인덱스 역순으로 삭제 (앞에서 삭제하면 뒤 인덱스가 밀림)
-  const sorted = empties.map(l => l.index).sort((a, b) => b - a);
-  let deleted = 0;
-  for (const idx of sorted) {
-    try {
-      await api('DELETE', `/voices/${currentVoice}/labels/${idx}`);
-      deleted++;
-    } catch {
-      toast(`#${idx} 삭제 실패`, 'error');
-    }
+  try {
+    const result = await deleteLabelFiles(empties);
+    if (result.failed.length) toast(`${result.failed.length}개 삭제 실패`, 'error');
+    toast(`빈 텍스트 ${result.deleted}개 삭제됨`);
+    loadLabels();
+  } catch {
+    toast('삭제 실패', 'error');
   }
-  toast(`빈 텍스트 ${deleted}개 삭제됨`);
-  loadLabels();
 }
 
 // ── 감정 매핑 ──
@@ -881,8 +879,9 @@ async function addNewEmotion(labelIndex) {
 async function deleteEmotion(name) {
   if (!confirm(`'${name}' 감정 매핑을 삭제하시겠습니까?`)) return;
   try {
-    await api('DELETE', `/voices/${currentVoice}/emotions/${name}`);
-    toast(`${name} 삭제됨`);
+    const result = await api('DELETE', `/voices/${currentVoice}/emotions`, { emotions: [name] });
+    if (result.failed.length) toast(result.failed[0].detail, 'error');
+    else toast(`${name} 삭제됨`);
     loadEmotions();
   } catch (e) {
     toast('삭제 실패: ' + (e.detail || ''), 'error');

@@ -7,10 +7,11 @@ from dataclasses import replace
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.config.voice import EmotionRef, VoiceProfile, save_voice_profile
 from src.server.context import ServiceContext
+from src.server.deletion import DeleteResult, delete_each
 from src.server.paths import validate_name
 from src.server.routers.labels import get_label_path, read_labels
 from src.server.stage_access import require_idle
@@ -24,6 +25,10 @@ _PROJECT_ROOT = os.path.dirname(
 
 class EmotionMapRequest(BaseModel):
     label_index: int
+
+
+class EmotionsDelete(BaseModel):
+    emotions: list[str] = Field(min_length=1, max_length=100)
 
 
 def _get_context(request: Request) -> ServiceContext:
@@ -121,42 +126,25 @@ async def set_emotion(
     })
 
 
-@router.delete("/voices/{name}/emotions/{emotion}")
-async def delete_emotion(request: Request, name: str, emotion: str):
-    """감정 매핑을 삭제한다."""
+@router.delete("/voices/{name}/emotions", response_model=DeleteResult)
+async def delete_emotions(request: Request, name: str, body: EmotionsDelete) -> DeleteResult:
+    """감정 매핑들을 삭제한다. 등록되지 않은 감정과 마지막 하나 남은 default 는 지우지 않고 ``failed`` 에 담는다."""
     ctx = _get_context(request)
     profile = ctx.get_voice_profile(name)
     if profile is None:
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"voice '{name}' not found"},
-        )
-
+        raise HTTPException(404, detail=f"voice '{name}' not found")
     require_idle(request, name)
-
-    if emotion not in profile.emotions:
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"감정 '{emotion}'이 등록되어 있지 않습니다"},
-        )
-
-    if emotion == "default" and len(profile.emotions) == 1:
-        return JSONResponse(
-            status_code=400,
-            content={"message": "default 감정은 마지막 하나일 때 삭제할 수 없습니다"},
-        )
-
     voice_dir = os.path.join(ctx.config.voices_dir, name)
-    emotions = {key: ref for key, ref in profile.emotions.items() if key != emotion}
-    _replace_emotions(profile, voice_dir, emotions)
 
-    logger.info("감정 삭제: voice={}, emotion={}", name, emotion)
+    async def delete(emotion: str) -> None:
+        if emotion not in profile.emotions:
+            raise HTTPException(404, detail=f"감정 '{emotion}'이 등록되어 있지 않습니다")
+        if emotion == "default" and len(profile.emotions) == 1:
+            raise HTTPException(400, detail="default 감정은 마지막 하나일 때 삭제할 수 없습니다")
+        _replace_emotions(profile, voice_dir, {key: ref for key, ref in profile.emotions.items() if key != emotion})
+        logger.info("감정 삭제: voice={}, emotion={}", name, emotion)
 
-    return JSONResponse(content={
-        "message": "감정 삭제 완료",
-        "emotion": emotion,
-        "remaining": profile.emotion_names,
-    })
+    return await delete_each(body.emotions, delete)
 
 
 @router.post("/voices/{name}/emotions/{emotion}/upload")
