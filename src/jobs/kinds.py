@@ -70,6 +70,7 @@ KINDS: dict[str, JobKind] = {
     "asr": _main("asr", NoParams),
     "classify": _main("classify", NoParams),
     "get-text": _main("get-text", VersionParams, uses_gpu=False),
+    "get-bert": _main("get-bert", VersionParams),
     "get-hubert": _main("get-hubert", VersionParams),
     "get-sv": _main("get-sv", VersionParams),
     "get-semantic": _main("get-semantic", VersionParams),

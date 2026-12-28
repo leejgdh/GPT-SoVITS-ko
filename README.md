@@ -28,7 +28,7 @@ GPT-SoVITS-ko/
 │   └── config/             # config / voice profile dataclass
 ├── scripts/
 │   ├── data_preparation/   # denoise, slice, uvr5, asr
-│   ├── preprocessing/      # text, hubert, sv, semantic
+│   ├── preprocessing/      # text, hubert, sv, semantic, bert
 │   ├── training/           # s1 (GPT) / s2 (SoVITS)
 │   └── inference/          # inference_cli (step4)
 ├── GPT_SoVITS/             # 원본 모델 코드 (RVC-Boss 베이스)
@@ -98,6 +98,7 @@ uv run python main.py pipeline \
 | s1v3.ckpt (GPT base) | HuggingFace | step3-train-gpt |
 | s2G v2Pro / v2 / v3 / v4 | HuggingFace | step3-train-sovits |
 | s2D discriminator | HuggingFace | step3-train-sovits |
+| klue-roberta-large (한국어 BERT) | HuggingFace | step2-bert, 추론 |
 | fast_langdetect lid.176.bin | HF (라이브러리 내장) | 추론 (언어 감지) |
 
 → **사전 다운로드 불필요**. 미리 받아두고 싶다면 [수동 사전 다운로드](#수동-사전-다운로드-선택) 참고.
@@ -155,7 +156,7 @@ step1/02_sliced/
 step1/03_vocal/
   ↓ asr       (Whisper)             [← /review UI 로 검수]
 step1/04_asr/
-  ↓ get-text + get-hubert + get-sv + get-semantic
+  ↓ get-text + get-bert + get-hubert + get-sv + get-semantic
 step2/{version}/                    (전처리 피처)
   ↓ s1_train (GPT AR) + s2_train (SoVITS)
 step3/{version}/                    (학습 weight)
@@ -354,6 +355,22 @@ rsync -avhP --inplace \
 ```
 
 원본 출처는 HuggingFace `lj1995/GPT-SoVITS` 등 — 자동 다운로드 코드 (`tools/utils/download.py`) 와 동일한 repo.
+
+### 한국어 BERT
+
+| 항목 | 값 |
+|---|---|
+| 이름 | `klue-roberta-large` |
+| 위치 | `GPT_SoVITS/pretrained_models/klue-roberta-large/` |
+| 출처 | HuggingFace `klue/roberta-large` (약 1.3GB) |
+| license | CC BY-SA 4.0 (KLUE 공식 repository 기준) |
+| 필요한 file | `config.json` `model.safetensors` `special_tokens_map.json` `tokenizer.json` `tokenizer_config.json` `vocab.txt` |
+
+```bash
+uv run hf download klue/roberta-large \
+  config.json model.safetensors special_tokens_map.json tokenizer.json tokenizer_config.json vocab.txt \
+  --local-dir GPT_SoVITS/pretrained_models/klue-roberta-large
+```
 
 ---
 

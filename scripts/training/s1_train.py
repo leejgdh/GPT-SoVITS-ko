@@ -37,6 +37,7 @@ from AR.data.data_module import Text2SemanticDataModule
 from AR.models.t2s_lightning_module import Text2SemanticLightningModule
 from AR.utils import get_newest_ckpt
 from AR.utils.io import load_yaml_config
+from feature_extractor.korean_bert import BERT_REPOS
 from loguru import logger as log
 from pytorch_lightning import Trainer, seed_everything
 from pytorch_lightning.callbacks import ModelCheckpoint
@@ -174,6 +175,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--epochs", type=int, default=None, help="학습 에포크 수")
     parser.add_argument("--batch-size", type=int, default=None, help="배치 크기")
     parser.add_argument("--save-every-n-epoch", type=int, default=None, help="체크포인트 저장 주기")
+    parser.add_argument("--bert", default=None, choices=list(BERT_REPOS), help="한국어 BERT 이름")
     return parser.parse_args()
 
 
@@ -187,6 +189,7 @@ if __name__ == "__main__":
             epochs=args.epochs,
             batch_size=args.batch_size,
             save_every_n_epoch=args.save_every_n_epoch,
+            bert=args.bert,
         )
     elif args.config_file:
         config_path = args.config_file

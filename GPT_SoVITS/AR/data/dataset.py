@@ -42,6 +42,7 @@ class Text2SemanticDataset(Dataset):
         self,
         phoneme_path: str,
         semantic_path: str,
+        bert_dir: str | None = None,
         max_sample: int = None,
         max_sec: int = 100,
         pad_val: int = 1024,
@@ -57,6 +58,7 @@ class Text2SemanticDataset(Dataset):
         )
         self.path2 = phoneme_path
         self.path6 = semantic_path
+        self.bert_dir = bert_dir
         assert os.path.exists(self.path2)
         assert os.path.exists(self.path6)
         self.phoneme_data = {}
@@ -83,8 +85,17 @@ class Text2SemanticDataset(Dataset):
         self.item_names = []
 
         self.init_batch()
+        self.bert_items = self._find_bert_items()
         del self.semantic_data
         del self.phoneme_data
+
+    def _find_bert_items(self) -> frozenset[str]:
+        if self.bert_dir is None:
+            return frozenset()
+        names = set(self.item_names)
+        found = frozenset(name for name in names if os.path.exists(os.path.join(self.bert_dir, f"{name}.pt")))
+        logger.info("BERT 특징 사용: {} / {}개", len(found), len(names))
+        return found
 
     def init_batch(self):
         semantic_data_len = len(self.semantic_data)
@@ -163,7 +174,12 @@ class Text2SemanticDataset(Dataset):
         phoneme_ids_len = len(phoneme_ids)
         semantic_ids_len = len(semantic_ids)
 
+        bert_feature = None
+        if self.item_names[idx] in self.bert_items:
+            bert_feature = torch.load(os.path.join(self.bert_dir, f"{self.item_names[idx]}.pt"), map_location="cpu")
+
         return {
+            "bert_feature": bert_feature,
             "idx": idx,
             "phoneme_ids": phoneme_ids,
             "phoneme_ids_len": phoneme_ids_len,
@@ -198,9 +214,10 @@ class Text2SemanticDataset(Dataset):
         phoneme_ids_lens = torch.tensor(phoneme_ids_lens)
         semantic_ids_lens = torch.tensor(semantic_ids_lens)
 
-        # BERT 특징은 중국어 전용이므로 제로 텐서로 대체
-        bert_padded = torch.FloatTensor(len(examples), 1024, max(phoneme_ids_lens))
-        bert_padded.zero_()
+        bert_padded = torch.zeros(len(examples), 1024, max(phoneme_ids_lens))
+        for index, item in enumerate(examples):
+            if item["bert_feature"] is not None:
+                bert_padded[index, :, : item["phoneme_ids_len"]] = item["bert_feature"]
 
         return {
             "ids": sample_index,

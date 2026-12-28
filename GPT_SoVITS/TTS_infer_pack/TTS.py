@@ -26,6 +26,7 @@ sys.path.append(now_dir)
 
 from AR.models.t2s_lightning_module import Text2SemanticLightningModule
 from feature_extractor.cnhubert import CNHubert
+from feature_extractor.korean_bert import KoreanBert
 from module.mel_processing import spectrogram_torch
 from module.models import SynthesizerTrn
 from process_ckpt import get_sovits_version_from_path_fast, load_sovits_new
@@ -110,8 +111,6 @@ class TTS:
             "overlapped_len": None,
         }
 
-        self._init_models()
-
         self.text_preprocessor: TextPreprocessor = TextPreprocessor(self.configs.device)
 
         self.prompt_cache: dict = {
@@ -125,6 +124,8 @@ class TTS:
             "norm_text": None,
             "aux_ref_audio_paths": [],
         }
+
+        self._init_models()
 
         self.stop_flag: bool = False
         self.precision: torch.dtype = torch.float16 if self.configs.is_half else torch.float32
@@ -231,10 +232,21 @@ class TTS:
         if self.configs.is_half and str(self.configs.device) != "cpu":
             self.t2s_model = self.t2s_model.half()
 
+        self._init_korean_bert(config["model"].get("bert"))
+
         codebook = t2s_model.model.ar_audio_embedding.weight.clone()
         mute_emb = codebook[self.configs.mute_tokens[self.configs.version]].unsqueeze(0)
         sim_matrix = F.cosine_similarity(mute_emb.float(), codebook.float(), dim=-1)
         self.configs.mute_emb_sim_matrix = sim_matrix
+
+    def _init_korean_bert(self, name: str | None):
+        current = self.text_preprocessor.korean_bert
+        if (current.name if current is not None else None) == name:
+            return
+        self.text_preprocessor.korean_bert = (
+            KoreanBert(name, self.configs.device, is_half=self.configs.is_half) if name is not None else None
+        )
+        self.prompt_cache["prompt_text"] = None
 
     def init_sr_model(self):
         if self.sr_model is not None:
@@ -665,7 +677,7 @@ class TTS:
 
             def make_batch(batch_texts):
                 batch_data = []
-                logger.info("텍스트 BERT 특징 추출")
+                logger.info("텍스트 음소 변환")
                 for text in tqdm(batch_texts):
                     phones, bert_features, norm_text = self.text_preprocessor.segment_and_extract_feature_for_text(
                         text, text_lang, self.configs.version

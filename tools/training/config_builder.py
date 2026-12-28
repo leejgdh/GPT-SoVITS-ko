@@ -108,6 +108,7 @@ def build_s1_config(
     epochs: int | None = None,
     batch_size: int | None = None,
     save_every_n_epoch: int | None = None,
+    bert: str | None = None,
 ) -> str:
     """GPT(s1) 학습 YAML 설정을 생성한다.
 
@@ -124,6 +125,10 @@ def build_s1_config(
     config["train_semantic_path"] = os.path.join(preprocessed, "name2semantic.tsv")
     config["train_phoneme_path"] = os.path.join(preprocessed, "name2text.txt")
     config["output_dir"] = os.path.join(trained, "01_gpt_logs")
+
+    if bert is not None:
+        config["data"]["bert_dir"] = os.path.join(preprocessed, "05_bert")
+        config["model"]["bert"] = bert
 
     # Pretrained 모델
     s1_path, s1_filename, s1_subfolder = PRETRAINED_S1[version]

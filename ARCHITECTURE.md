@@ -1,0 +1,90 @@
+# GPT-SoVITS-ko 구조
+
+한국어 음성 복제 TTS 임. 음성 자료로 화자 모델을 학습하는 CLI pipeline 과, 학습한 모델로 합성하는 REST API server 로 이루어짐.
+
+## Entry point
+
+| 위치 | 역할 |
+|---|---|
+| `main.py` | 모든 command 의 진입점. 인자가 없으면 `serve` |
+| `src/cli/parser.py` | command 와 option 정의 |
+| `src/server/app.py` | FastAPI app 조립 |
+
+`TTS_MODE=infer` 인 image 에서는 학습 command 를 거부함.
+
+## Folder
+
+| 경로 | 책임 |
+|---|---|
+| `src/cli/` | 학습 단계의 순서와 실행 |
+| `src/config/` | service 설정, `voice.yaml` 읽기 · 쓰기 |
+| `src/dataset/` | 학습 단계별 file 위치와 받는 형식, 학습 자료 읽기 |
+| `src/jobs/` | API 로 요청한 학습 작업의 종류 · 대기열 · 기록 |
+| `src/server/` | API router, 합성 model 의 load · 해제, 접근 제어 |
+| `src/voices/` | voice 작업 folder, 합성에 쓰는 가중치 등록 · 정리 |
+| `scripts/` | 단계별 실행 script (`data_preparation` · `preprocessing` · `training` · `inference` · `export`) |
+| `tools/training/` | 학습 설정 생성, 학습 공통 code |
+| `tools/voice-checker/` | 음성 품질 판정 model |
+| `GPT_SoVITS/` | TTS model 과 합성 engine (RVC-Boss/GPT-SoVITS 기반) |
+
+## 의존 방향
+
+```mermaid
+flowchart LR
+  main[main.py] --> cli[src/cli]
+  cli --> server[src/server]
+  cli --> voices[src/voices]
+  cli -- subprocess --> scripts
+  server --> jobs[src/jobs]
+  server --> dataset[src/dataset]
+  server --> voices
+  server --> engine[GPT_SoVITS]
+  jobs -- subprocess --> main
+  voices --> config[src/config]
+  scripts --> training[tools/training]
+  scripts --> engine
+```
+
+`_setup_paths.py` 가 `GPT_SoVITS/` 를 import 경로에 넣음.
+
+## Data 흐름
+
+```mermaid
+flowchart TB
+  raw[raw_audio] --> s1["step1: denoise → slice → uvr5 → asr → classify"]
+  s1 --> text[get-text]
+  text --> bert[get-bert]
+  s1 --> audio["get-hubert → get-sv → get-semantic"]
+  text --> gpt[train-gpt]
+  bert --> gpt
+  audio --> gpt
+  text --> sovits[train-sovits]
+  audio --> sovits
+  gpt --> verify[step4 검증 합성]
+  sovits --> verify
+  verify --> weights["weights/ · voice.yaml"]
+  weights --> api["POST /v1/audio/speech"]
+```
+
+voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있음.
+
+## 한국어 BERT
+
+| 단계 | 위치 | 하는 일 |
+|---|---|---|
+| 발음 변환 | `GPT_SoVITS/text/korean.py` | 음소와 함께 글자별 음소 수(`word2ph`)를 만듦 |
+| 특징 추출 | `GPT_SoVITS/feature_extractor/korean_bert.py` | 지원하는 BERT 목록, 글자별 특징을 음소 길이로 펼침 |
+| 학습 전처리 | `scripts/preprocessing/get_bert.py` | `step2/{version}/05_bert/` 에 문장별 특징 저장 |
+| GPT 학습 | `scripts/training/s1_train.py` | 특징을 읽어 학습하고 GPT 가중치에 BERT 이름을 기록 |
+| 합성 | `GPT_SoVITS/TTS_infer_pack/TTS.py` | GPT 가중치에 기록된 BERT 를 load |
+
+- BERT 이름이 기록되지 않은 가중치, 한국어가 아닌 글, `word2ph` 를 만들지 못한 글은 0 으로 채운 특징을 씀
+- SoVITS 학습은 BERT 를 쓰지 않음
+
+## 외부 연동
+
+| 대상 | 용도 |
+|---|---|
+| HuggingFace | 사전 학습 model 내려받기 |
+| agent-core | 합성 API 호출, 관리 화면에서 voice · 학습 작업 관리 |
+| wake-word | 학습용 음성 합성 |

@@ -80,13 +80,18 @@ def build_parser() -> argparse.ArgumentParser:
     _add_voice_dir(sp)
 
     # ── step2 (순차 실행) ──
-    sp_s2 = sub.add_parser("step2", help="전처리 (text → hubert → semantic)")
+    sp_s2 = sub.add_parser("step2", help="전처리 (text → bert → hubert → semantic)")
     _add_common(sp_s2)
     _add_voice_dir(sp_s2)
     _add_version(sp_s2)
 
     # ── step2 하위 커맨드 ──
     sp = sub.add_parser("get-text", help="Step2-1: 음소 추출")
+    _add_common(sp)
+    _add_voice_dir(sp)
+    _add_version(sp)
+
+    sp = sub.add_parser("get-bert", help="Step2-BERT: 한국어 문맥 특징")
     _add_common(sp)
     _add_voice_dir(sp)
     _add_version(sp)

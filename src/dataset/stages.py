@@ -37,6 +37,7 @@ STAGES: dict[str, Stage] = {
         Stage("hubert", "step2/{version}/01_cnhubert", recursive=False, accepts=frozenset({".pt"})),
         Stage("wav32k", "step2/{version}/02_wav32k", recursive=False, accepts=_AUDIO),
         Stage("speaker_vector", "step2/{version}/04_sv", recursive=False, accepts=frozenset({".pt"})),
+        Stage("bert", "step2/{version}/05_bert", recursive=False, accepts=frozenset({".pt"})),
         Stage("step3", "step3/{version}", recursive=False, accepts=frozenset({".yaml", ".yml", ".json"})),
         Stage("gpt_logs", "step3/{version}/01_gpt_logs", recursive=True),
         Stage("gpt_weights", "step3/{version}/02_gpt_weights", recursive=False, accepts=frozenset({".ckpt"})),

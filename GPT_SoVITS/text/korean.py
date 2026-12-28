@@ -221,13 +221,27 @@ def post_replace_ph(ph):
     return ph
 
 
-def g2p(text):
+def to_spoken_text(text: str) -> str:
     text = normalize_numbers(text, _g2p.mecab)
     text = latin_to_hangul(text)
-    text = _g2p(text)
-    text = divide_hangul(text)
-    text = fix_g2pk2_error(text)
-    text = re.sub(r"([\u3131-\u3163])$", r"\1.", text)
-    # text = "".join([post_replace_ph(i) for i in text])
-    text = [post_replace_ph(i) for i in text]
-    return text
+    return _g2p.idioms(text)
+
+
+def g2p_with_alignment(text: str) -> tuple[list[str], list[int] | None, str]:
+    spoken = to_spoken_text(text)
+    pronounced = _g2p(spoken)
+    pieces = [divide_hangul(ch) for ch in pronounced]
+    joined = fix_g2pk2_error("".join(pieces))
+    closed = re.sub(r"([\u3131-\u3163])$", r"\1.", joined)
+    phones = [post_replace_ph(ch) for ch in closed]
+    if len(pronounced) != len(spoken):
+        logger.warning("글자와 발음의 길이가 달라 word2ph 를 만들지 못함: {} -> {}", spoken, pronounced)
+        return phones, None, spoken
+    word2ph = [len(piece) for piece in pieces]
+    if word2ph:
+        word2ph[-1] += len(closed) - len(joined)
+    return phones, word2ph, spoken
+
+
+def g2p(text: str) -> list[str]:
+    return g2p_with_alignment(text)[0]

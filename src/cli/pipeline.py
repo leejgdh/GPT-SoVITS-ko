@@ -32,6 +32,7 @@ _SOVITS_TRAIN_SCRIPT = {
 }
 
 _SV_VERSIONS = {"v2Pro", "v2ProPlus"}
+_KOREAN_BERT = "klue-roberta-large"
 
 
 def _run(cmd: list[str], label: str) -> None:
@@ -215,6 +216,18 @@ def run_get_text(voice_dir: str, version: str) -> None:
           "--voice-dir", voice_dir, "--version", version], "get-text")
 
 
+def run_get_bert(voice_dir: str, version: str) -> None:
+    _run([sys.executable, "scripts/preprocessing/get_bert.py",
+          "--voice-dir", voice_dir, "--version", version, "--bert", _KOREAN_BERT], "get-bert")
+
+
+def _require_bert_features(voice_dir: str, version: str) -> None:
+    if os.path.isdir(os.path.join(voice_dir, "step2", version, "05_bert")):
+        return
+    logger.error("BERT 특징이 없습니다. get-text 와 get-bert 를 먼저 실행하세요: {} (version={})", voice_dir, version)
+    sys.exit(1)
+
+
 def run_get_hubert(voice_dir: str, version: str) -> None:
     _run([sys.executable, "scripts/preprocessing/get_hubert_wav32k.py",
           "--voice-dir", voice_dir, "--version", version], "get-hubert")
@@ -235,7 +248,7 @@ def run_train_gpt(
     epochs: int | None = None, batch_size: int | None = None,
 ) -> None:
     cmd = [sys.executable, "scripts/training/s1_train.py",
-           "--voice-dir", voice_dir, "--version", version]
+           "--voice-dir", voice_dir, "--version", version, "--bert", _KOREAN_BERT]
     if epochs is not None:
         cmd += ["--epochs", str(epochs)]
     if batch_size is not None:
@@ -269,6 +282,7 @@ def run_step1(voice_dir: str, config_path: str = "config.yaml") -> None:
 def run_step2(voice_dir: str, version: str) -> None:
     _clean_step_dir(voice_dir, "step2", version, "전처리")
     run_get_text(voice_dir, version)
+    run_get_bert(voice_dir, version)
     run_get_hubert(voice_dir, version)
     if version in _SV_VERSIONS:
         run_get_sv(voice_dir, version)
@@ -279,6 +293,7 @@ def run_step3(
     voice_dir: str, version: str,
     epochs: int | None = None, batch_size: int | None = None,
 ) -> None:
+    _require_bert_features(voice_dir, version)
     move_active_out_of_training(voice_dir, version)
     _clean_step_dir(voice_dir, "step3", version, "학습")
     run_train_gpt(voice_dir, version, epochs, batch_size)
@@ -348,6 +363,11 @@ def cmd_get_text(args: argparse.Namespace) -> None:
     run_get_text(args.voice_dir, args.version)
 
 
+def cmd_get_bert(args: argparse.Namespace) -> None:
+    _log_step("get-bert", args)
+    run_get_bert(args.voice_dir, args.version)
+
+
 def cmd_get_hubert(args: argparse.Namespace) -> None:
     _log_step("get-hubert", args)
     run_get_hubert(args.voice_dir, args.version)
@@ -365,6 +385,7 @@ def cmd_get_semantic(args: argparse.Namespace) -> None:
 
 def cmd_train_gpt(args: argparse.Namespace) -> None:
     _log_step("train-gpt", args)
+    _require_bert_features(args.voice_dir, args.version)
     move_active_out_of_training(args.voice_dir, args.version)
     run_train_gpt(args.voice_dir, args.version, args.epochs, args.batch_size)
 
