@@ -14,10 +14,9 @@ from feature_extractor.korean_bert import FEATURE_DIM, KoreanBert
 from text.LangSegmenter import LangSegmenter
 from typing import Dict, List, Tuple
 from text.cleaner import clean_text
+from text.punctuation import normalize_punctuation
 from text import cleaned_text_to_sequence
 from TTS_infer_pack.text_segmentation_method import split_big_text, splits, get_method as get_seg_method
-
-punctuation = set(["!", "?", "…", ",", ".", "-"])
 
 
 def get_first(text: str) -> str:
@@ -26,13 +25,19 @@ def get_first(text: str) -> str:
     return text
 
 
+def _join(head: str, tail: str) -> str:
+    if not head or not tail or head[-1] in splits:
+        return head + tail
+    return f"{head}, {tail}"
+
+
 def merge_short_text_in_array(texts: str, threshold: int) -> list:
     if (len(texts)) < 2:
         return texts
     result = []
     text = ""
     for ele in texts:
-        text += ele
+        text = _join(text, ele)
         if len(text) >= threshold:
             result.append(text)
             text = ""
@@ -40,7 +45,7 @@ def merge_short_text_in_array(texts: str, threshold: int) -> list:
         if len(result) == 0:
             result.append(text)
         else:
-            result[len(result) - 1] += text
+            result[-1] = _join(result[-1], text)
     return result
 
 
@@ -59,7 +64,7 @@ class TextPreprocessor:
 
     def preprocess(self, text: str, lang: str, text_split_method: str, version: str = "v2") -> List[Dict]:
         logger.info("텍스트 분할")
-        text = self.replace_consecutive_punctuation(text)
+        text = normalize_punctuation(text)
         texts = self.pre_seg_text(text, lang, text_split_method)
         result = []
         logger.info("텍스트 음소 변환")
@@ -189,9 +194,3 @@ class TextPreprocessor:
             else:
                 _text.append(text)
         return _text
-
-    def replace_consecutive_punctuation(self, text):
-        punctuations = "".join(re.escape(p) for p in punctuation)
-        pattern = f"([{punctuations}])([{punctuations}])+"
-        result = re.sub(pattern, r"\1", text)
-        return result

@@ -5,7 +5,7 @@ import wordsegment
 from g2p_en import G2p
 from loguru import logger
 
-from text.symbols import punctuation
+from text.punctuation import normalize_punctuation
 
 from text.symbols2 import symbols
 
@@ -122,13 +122,6 @@ def replace_phs(phs):
     return phs_new
 
 
-def replace_consecutive_punctuation(text):
-    punctuations = "".join(re.escape(p) for p in punctuation)
-    pattern = f"([{punctuations}\s])([{punctuations}])+"
-    result = re.sub(pattern, r"\1", text)
-    return result
-
-
 def read_dict():
     g2p_dict = {}
     start_line = 49
@@ -241,9 +234,7 @@ def text_normalize(text):
     text = unicode(text)
     text = normalize(text)
 
-    # 중복 구두점으로 인한 참조 누출 방지
-    text = replace_consecutive_punctuation(text)
-    return text
+    return normalize_punctuation(text)
 
 
 class en_G2p(G2p):
