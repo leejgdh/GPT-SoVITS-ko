@@ -20,10 +20,10 @@ def merge_partitioned_files(opt_dir: str) -> None:
         ("name2semantic-*.tsv", "name2semantic.tsv"),
     ]:
         merged_path = os.path.join(opt_dir, merged_name)
-        if os.path.exists(merged_path):
-            continue
         parts = sorted(glob.glob(os.path.join(opt_dir, pattern)))
         if not parts:
+            continue
+        if os.path.exists(merged_path) and os.path.getmtime(merged_path) >= max(map(os.path.getmtime, parts)):
             continue
         with open(merged_path, "w", encoding="utf8") as out:
             for part in parts:
