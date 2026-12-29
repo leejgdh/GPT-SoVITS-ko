@@ -1,30 +1,52 @@
-"""tts-service 예외 계층.
-
-도메인별 하위 예외를 둔다. 내장 예외(ValueError/RuntimeError/KeyError 등)
-대신 여기 정의된 예외를 사용한다.
-"""
-
 from __future__ import annotations
 
 
 class TTSServiceError(Exception):
-    """tts-service 기본 예외."""
+    pass
 
 
 class ConfigError(TTSServiceError):
-    """설정 로드/파싱 실패."""
+    pass
 
 
 class VoiceNotFoundError(TTSServiceError):
-    """등록되지 않은 voice 요청."""
+    pass
 
 
 class VoiceLoadError(TTSServiceError):
-    """voice 가중치 로드 실패."""
+    pass
 
 
 class SynthesisError(TTSServiceError):
-    """합성 파이프라인 실행 실패."""
+    pass
+
+
+class SynthesisSuspendedError(TTSServiceError):
+    pass
+
+
+class VoiceExistsError(TTSServiceError):
+    pass
+
+
+class UnsupportedFileError(TTSServiceError):
+    pass
+
+
+class StageFileExistsError(TTSServiceError):
+    pass
+
+
+class InvalidFileNameError(TTSServiceError):
+    pass
+
+
+class InvalidLabelListError(TTSServiceError):
+    pass
+
+
+class CleanupError(TTSServiceError):
+    pass
 
 
 __all__ = [
@@ -33,4 +55,11 @@ __all__ = [
     "VoiceNotFoundError",
     "VoiceLoadError",
     "SynthesisError",
+    "SynthesisSuspendedError",
+    "VoiceExistsError",
+    "UnsupportedFileError",
+    "StageFileExistsError",
+    "InvalidFileNameError",
+    "InvalidLabelListError",
+    "CleanupError",
 ]

@@ -77,7 +77,7 @@ except Exception:
     pass
 
 
-from text.symbols import punctuation
+from text.punctuation import normalize_punctuation
 
 # Regular expression matching Japanese without punctuation marks:
 _japanese_characters = re.compile(
@@ -135,13 +135,6 @@ def post_replace_ph(ph):
     return ph
 
 
-def replace_consecutive_punctuation(text):
-    punctuations = "".join(re.escape(p) for p in punctuation)
-    pattern = f"([{punctuations}])([{punctuations}])+"
-    result = re.sub(pattern, r"\1", text)
-    return result
-
-
 def symbols_to_japanese(text):
     for regex, replacement in _symbols_to_japanese:
         text = re.sub(regex, replacement, text)
@@ -172,11 +165,7 @@ def preprocess_jap(text, with_prosody=False):
 
 
 def text_normalize(text):
-    # todo: jap text normalize
-
-    # 중복 구두점으로 인한 참조 누출 방지
-    text = replace_consecutive_punctuation(text)
-    return text
+    return normalize_punctuation(text)
 
 
 # Copied from espnet https://github.com/espnet/espnet/blob/master/espnet2/text/phoneme_tokenizer.py

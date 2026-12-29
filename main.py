@@ -6,7 +6,7 @@
 
   pipeline    — 전체 파이프라인 (Step 1~4) 일괄 실행
   step1       — 데이터 준비 (denoise → slice → UVR5 → ASR)
-  step2       — 전처리 (text → hubert → semantic)
+  step2       — 전처리 (text → bert → hubert → semantic)
   step3       — 학습 (GPT AR + SoVITS)
   step4       — 추론 + voice.yaml 자동 생성
 
@@ -17,6 +17,7 @@
   classify    — ASR 라벨 pending → CNN 재분류
 
   get-text    — Step2-1: 음소 추출
+  get-bert    — Step2-BERT: 한국어 문맥 특징
   get-hubert  — Step2-2: HuBERT + wav32k
   get-sv      — Step2-SV: 화자 임베딩
   get-semantic— Step2-3: Semantic 토큰
@@ -54,7 +55,7 @@ _TRAIN_COMMANDS = {
     "pipeline",
     "step1", "step2", "step3", "step4",
     "denoise", "slice", "uvr5", "asr", "classify",
-    "get-text", "get-hubert", "get-sv", "get-semantic",
+    "get-text", "get-bert", "get-hubert", "get-sv", "get-semantic",
     "train-gpt", "train-sovits",
 }
 
@@ -99,6 +100,7 @@ def _load_handler(command: str):
             "asr": p.cmd_asr,
             "classify": p.cmd_classify,
             "get-text": p.cmd_get_text,
+            "get-bert": p.cmd_get_bert,
             "get-hubert": p.cmd_get_hubert,
             "get-sv": p.cmd_get_sv,
             "get-semantic": p.cmd_get_semantic,
@@ -128,11 +130,14 @@ def main() -> None:
         sys.exit(2)
 
     if args.command in _TRAIN_COMMANDS:
-        from src.cli.server import start_server_background, wait_for_server
-        config_path = getattr(args, "config", "config.yaml")
-        start_server_background(config_path)
-        handler(args)
-        wait_for_server()
+        if args.no_server:
+            handler(args)
+        else:
+            from src.cli.server import start_server_background, wait_for_server
+            config_path = getattr(args, "config", "config.yaml")
+            start_server_background(config_path)
+            handler(args)
+            wait_for_server()
     else:
         handler(args)
 

@@ -15,6 +15,10 @@ def build_parser() -> argparse.ArgumentParser:
     def _add_common(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
         sp.add_argument("-c", "--config", default="config.yaml", help="설정 파일 경로")
+        sp.add_argument(
+            "--no-server", action="store_true",
+            help="학습 명령이 백그라운드 서버를 띄우지 않는다 (서버가 이미 떠 있을 때)",
+        )
 
     def _add_voice_dir(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--voice-dir", required=True, help="캐릭터 음성 폴더")
@@ -76,13 +80,18 @@ def build_parser() -> argparse.ArgumentParser:
     _add_voice_dir(sp)
 
     # ── step2 (순차 실행) ──
-    sp_s2 = sub.add_parser("step2", help="전처리 (text → hubert → semantic)")
+    sp_s2 = sub.add_parser("step2", help="전처리 (text → bert → hubert → semantic)")
     _add_common(sp_s2)
     _add_voice_dir(sp_s2)
     _add_version(sp_s2)
 
     # ── step2 하위 커맨드 ──
     sp = sub.add_parser("get-text", help="Step2-1: 음소 추출")
+    _add_common(sp)
+    _add_voice_dir(sp)
+    _add_version(sp)
+
+    sp = sub.add_parser("get-bert", help="Step2-BERT: 한국어 문맥 특징")
     _add_common(sp)
     _add_voice_dir(sp)
     _add_version(sp)

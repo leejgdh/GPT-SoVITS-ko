@@ -10,13 +10,13 @@ sys.path.append(now_dir)
 
 import re
 import torch
+from feature_extractor.korean_bert import FEATURE_DIM, KoreanBert
 from text.LangSegmenter import LangSegmenter
 from typing import Dict, List, Tuple
 from text.cleaner import clean_text
+from text.punctuation import normalize_punctuation
 from text import cleaned_text_to_sequence
 from TTS_infer_pack.text_segmentation_method import split_big_text, splits, get_method as get_seg_method
-
-punctuation = set(["!", "?", "…", ",", ".", "-"])
 
 
 def get_first(text: str) -> str:
@@ -25,13 +25,19 @@ def get_first(text: str) -> str:
     return text
 
 
+def _join(head: str, tail: str) -> str:
+    if not head or not tail or head[-1] in splits:
+        return head + tail
+    return f"{head}, {tail}"
+
+
 def merge_short_text_in_array(texts: str, threshold: int) -> list:
     if (len(texts)) < 2:
         return texts
     result = []
     text = ""
     for ele in texts:
-        text += ele
+        text = _join(text, ele)
         if len(text) >= threshold:
             result.append(text)
             text = ""
@@ -39,29 +45,26 @@ def merge_short_text_in_array(texts: str, threshold: int) -> list:
         if len(result) == 0:
             result.append(text)
         else:
-            result[len(result) - 1] += text
+            result[-1] = _join(result[-1], text)
     return result
 
 
-# BERT feature 슬롯은 학습된 t2s_model.bert_proj 가 입력으로 요구하지만, 한국어
-# 분기에는 실제 BERT 모델이 없어 항상 zeros 가 들어간다. 매 요청마다 새로 할당하지
-# 않도록 device 별로 1024 × MAX 텐서를 1회 캐싱해 slice 로 반환한다.
-_BERT_FEATURE_DIM = 1024
-_BERT_CACHE_MAX_PHONES = 4096  # 일반 합성 텍스트는 phones < 1000
+_BERT_CACHE_MAX_PHONES = 4096
 
 
 class TextPreprocessor:
     def __init__(self, device: torch.device):
         self.device = device
+        self.korean_bert: KoreanBert | None = None
         self._bert_zeros = torch.zeros(
-            (_BERT_FEATURE_DIM, _BERT_CACHE_MAX_PHONES),
+            (FEATURE_DIM, _BERT_CACHE_MAX_PHONES),
             dtype=torch.float32,
             device=device,
         )
 
     def preprocess(self, text: str, lang: str, text_split_method: str, version: str = "v2") -> List[Dict]:
         logger.info("텍스트 분할")
-        text = self.replace_consecutive_punctuation(text)
+        text = normalize_punctuation(text)
         texts = self.pre_seg_text(text, lang, text_split_method)
         result = []
         logger.info("텍스트 음소 변환")
@@ -174,11 +177,12 @@ class TextPreprocessor:
         return phones, word2ph, norm_text
 
     def get_bert_inf(self, phones: list, word2ph: list, norm_text: str, language: str):
+        if language.replace("all_", "") == "ko" and self.korean_bert is not None and word2ph is not None:
+            return self.korean_bert.extract(norm_text, word2ph)
         n = len(phones)
         if n <= _BERT_CACHE_MAX_PHONES:
             return self._bert_zeros[:, :n]
-        # 매우 긴 문장 (fallback) — 캐시 한도 초과 시에만 할당.
-        return torch.zeros((_BERT_FEATURE_DIM, n), dtype=torch.float32, device=self.device)
+        return torch.zeros((FEATURE_DIM, n), dtype=torch.float32, device=self.device)
 
     def filter_text(self, texts):
         _text = []
@@ -190,9 +194,3 @@ class TextPreprocessor:
             else:
                 _text.append(text)
         return _text
-
-    def replace_consecutive_punctuation(self, text):
-        punctuations = "".join(re.escape(p) for p in punctuation)
-        pattern = f"([{punctuations}])([{punctuations}])+"
-        result = re.sub(pattern, r"\1", text)
-        return result

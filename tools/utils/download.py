@@ -57,7 +57,6 @@ def download_from_hf(
         return snapshot_download(
             repo_id=repo_id,
             local_dir=local_dir,
-            local_dir_use_symlinks=False,
             allow_patterns=allow_patterns,
         )
 

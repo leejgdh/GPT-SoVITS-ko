@@ -7,9 +7,6 @@ __pycache__/
 .env.*
 !.env.example
 
-# uv
-uv.lock
-
 # 대용량 모델/데이터
 GPT_SoVITS/pretrained_models/
 GPT_SoVITS/text/G2PWModel/g2pW.onnx
