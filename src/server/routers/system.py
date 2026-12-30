@@ -23,7 +23,7 @@ async def review_page():
     with open(_REVIEW_HTML, encoding="utf-8") as f:
         html = f.read()
     html = html.replace(
-        'value="http://localhost:9880"',
+        'value="http://localhost:8000"',
         'value=""',
     )
     html = html.replace(

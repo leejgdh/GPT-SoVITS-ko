@@ -14,6 +14,7 @@ import soundfile as sf
 from loguru import logger
 
 from src.cli.logger import setup_logger
+from src.config.config import load_config
 from src.config.voice import EmotionRef, VoiceProfile, load_voice_profile
 from src.exceptions import CleanupError
 from src.voices.cleanup import execute_cleanup, human_size, plan_cleanup
@@ -144,8 +145,6 @@ def run_asr(voice_dir: str) -> None:
 
 
 def run_classify(voice_dir: str, config_path: str = "config.yaml") -> None:
-    from src.config.config import load_config
-
     config = load_config(Path(config_path))
     if config.voice_checker is None:
         logger.info("voice_checker 미설정 — classify 건너뜀")
@@ -371,9 +370,9 @@ def cmd_step1(args: argparse.Namespace) -> None:
     logger.info("=== Step 1 완료 ({:.0f}초) ===", time.time() - t0)
     logger.info(
         "[다음 단계]\n"
-        "  (선택) ASR 라벨 검수: http://localhost:9880/review\n"
+        "  (선택) ASR 라벨 검수: http://localhost:{}/review\n"
         "  바로 진행: python main.py step2 --voice-dir {}",
-        args.voice_dir,
+        load_config(Path(args.config)).service.port, args.voice_dir,
     )
 
 
@@ -413,12 +412,12 @@ def cmd_step4(args: argparse.Namespace) -> None:
     logger.info("=== Step 4 완료 ({:.0f}초) ===", time.time() - t0)
     logger.info(
         "[완료] voice.yaml이 생성되었습니다.\n"
-        "  합성 테스트: curl -X POST http://localhost:9880/v1/audio/speech -H 'Content-Type: application/json' "
+        "  합성 테스트: curl -X POST http://localhost:{}/v1/audio/speech -H 'Content-Type: application/json' "
         "-d '{{\"model\": \"gpt-sovits\", \"voice\": \"{}\", \"input\": \"테스트\", \"text_lang\": \"ko\"}}' --output test.wav\n"
         "  음질 확인 후 학습 산출물 정리 (선택):\n"
         "    python main.py cleanup-voice --voice-dir {} --dry-run    # 삭제 대상 미리보기\n"
         "    python main.py cleanup-voice --voice-dir {}              # 실제 정리",
-        voice_name, args.voice_dir, args.voice_dir,
+        load_config(Path(args.config)).service.port, voice_name, args.voice_dir, args.voice_dir,
     )
 
 

@@ -54,7 +54,7 @@ async def voice_checker_labeling_page(request: Request):
     _require_vc(request)
     with open(_LABELER_HTML, encoding="utf-8") as f:
         html = f.read()
-    html = html.replace('value="http://localhost:9880"', 'value=""')
+    html = html.replace('value="http://localhost:8000"', 'value=""')
     html = html.replace(
         "document.addEventListener('DOMContentLoaded', init);",
         "document.addEventListener('DOMContentLoaded', () => {"
