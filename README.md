@@ -139,9 +139,12 @@ uv run python main.py cleanup-voice --voice-dir data/voice/{agent_id}
 ```bash
 uv run python main.py step1 --voice-dir data/voice/{agent_id}
 uv run python main.py step2 --voice-dir data/voice/{agent_id} --version v2Pro
-uv run python main.py step3 --voice-dir data/voice/{agent_id} --version v2Pro --epochs 8
+uv run python main.py step3 --voice-dir data/voice/{agent_id} --version v2Pro
 uv run python main.py step4 --voice-dir data/voice/{agent_id} --version v2Pro --output-text "..."
 ```
+
+- GPT 학습은 검증 점수가 더 나아지지 않으면 스스로 멈추고, 점수가 가장 좋은 epoch 의 가중치만 남김. `--epochs` 는 GPT 에는 최대값, SoVITS 에는 학습할 횟수로 쓰임
+- GPU memory 가 모자라면 `--batch-size` 를 줄일것
 
 파이프라인 흐름:
 

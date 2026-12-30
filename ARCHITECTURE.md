@@ -24,7 +24,7 @@
 | `src/voices/` | voice 작업 folder, 합성에 쓰는 가중치 등록 · 정리 |
 | `scripts/` | 단계별 실행 script (`data_preparation` · `preprocessing` · `training` · `inference` · `export`) |
 | `tools/audio/` | 목소리 분리 engine(`voice_isolator.py`), 음성 읽기 · 자르기 |
-| `tools/training/` | 학습 설정 생성, 학습 공통 code |
+| `tools/training/` | 학습 설정 생성, GPT 가중치 선택, 학습 공통 code |
 | `tools/voice-checker/` | 음성 품질 판정 model |
 | `GPT_SoVITS/` | TTS model 과 합성 engine (RVC-Boss/GPT-SoVITS 기반) |
 
@@ -81,6 +81,18 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 
 - BERT 이름이 기록되지 않은 가중치, 한국어가 아닌 글, `word2ph` 를 만들지 못한 글은 0 으로 채운 특징을 씀
 - SoVITS 학습은 BERT 를 쓰지 않음
+
+## GPT 학습 종료
+
+| 위치 | 하는 일 |
+|---|---|
+| `GPT_SoVITS/AR/data/samples.py` | 음성을 학습용과 검증용으로 나눔 |
+| `GPT_SoVITS/AR/models/t2s_lightning_module.py` | epoch 마다 검증용 음성의 loss 를 잼 |
+| `tools/training/gpt_callbacks.py` | 검증 loss 가 가장 낮은 epoch 의 가중치만 남김 |
+| `scripts/training/s1_train.py` | 검증 loss 가 더 낮아지지 않으면 학습을 끝냄 |
+
+- 검증용 비율 · 기다리는 epoch 수 · 최대 epoch 은 `GPT_SoVITS/configs/s1longer-v2.yaml` 에 있음
+- SoVITS 는 정해진 epoch 만큼 학습함
 
 ## 말투 · 음색 선택
 

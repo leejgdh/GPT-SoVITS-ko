@@ -1,4 +1,3 @@
-"""체크포인트 저장/로드 통합 모듈."""
 from __future__ import annotations
 
 import glob
@@ -12,7 +11,6 @@ from time import time
 import torch
 from loguru import logger
 
-# 모델 버전 → 파일 헤더 바이트 매핑 (process_ckpt.head2version과 대응)
 _VERSION_TO_BYTE = {
     "v3": b"02",
     "v4": b"07",
@@ -26,7 +24,6 @@ _LORA_VERSION_TO_BYTE = {
 
 
 def _save_via_temp(data: object, path: str) -> None:
-    """torch.save가 비ASCII 경로에서 실패하는 문제를 우회한다."""
     dir_ = os.path.dirname(path)
     name = os.path.basename(path)
     tmp_path = "%s.pth" % time()
@@ -35,7 +32,6 @@ def _save_via_temp(data: object, path: str) -> None:
 
 
 def _save_with_version_header(data: object, path: str, version_byte: bytes) -> None:
-    """버전 헤더를 포함하여 저장한다 (v3/v4/v2Pro/v2ProPlus)."""
     bio = BytesIO()
     torch.save(data, bio)
     bio.seek(0)
@@ -45,11 +41,6 @@ def _save_with_version_header(data: object, path: str, version_byte: bytes) -> N
         f.write(raw)
 
 
-# ---------------------------------------------------------------------------
-# 학습 체크포인트 (optimizer state 포함)
-# ---------------------------------------------------------------------------
-
-
 def save_training_checkpoint(
     model: torch.nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -57,7 +48,6 @@ def save_training_checkpoint(
     epoch: int,
     path: str,
 ) -> None:
-    """학습 체크포인트를 저장한다 (모델 + optimizer + 에포크)."""
     logger.info("Saving checkpoint at epoch {} to {}", epoch, path)
     state_dict = model.state_dict()
     _save_via_temp(
@@ -79,7 +69,6 @@ def save_latest_checkpoint(
     ckpt_dir: str,
     prefix: str = "G",
 ) -> None:
-    """최신 체크포인트를 저장한다 (이전 latest 덮어쓰기)."""
     path = os.path.join(ckpt_dir, f"{prefix}_latest.pth")
     save_training_checkpoint(model, optimizer, learning_rate, epoch, path)
 
@@ -93,14 +82,8 @@ def save_epoch_checkpoint(
     ckpt_dir: str,
     prefix: str = "G",
 ) -> None:
-    """에포크별 체크포인트를 저장한다."""
     path = os.path.join(ckpt_dir, f"{prefix}_{global_step}.pth")
     save_training_checkpoint(model, optimizer, learning_rate, epoch, path)
-
-
-# ---------------------------------------------------------------------------
-# 가중치 체크포인트 (half-precision, 추론/파인튜닝용)
-# ---------------------------------------------------------------------------
 
 
 def save_weight_checkpoint(
@@ -112,7 +95,6 @@ def save_weight_checkpoint(
     model_version: str | None = None,
     lora_rank: int | None = None,
 ) -> str:
-    """Half-precision 가중치를 저장한다 (추론/파인튜닝용)."""
     try:
         opt = OrderedDict()
         opt["weight"] = {}
@@ -143,8 +125,7 @@ def save_gpt_weight_checkpoint(
     epoch: int,
     save_dir: str,
     exp_name: str,
-) -> None:
-    """GPT(s1) 모델 가중치를 half-precision으로 저장한다."""
+) -> str:
     opt = OrderedDict()
     opt["weight"] = OrderedDict()
     for key in state_dict:
@@ -153,11 +134,7 @@ def save_gpt_weight_checkpoint(
     opt["info"] = "GPT-e%s" % epoch
     path = os.path.join(save_dir, f"{exp_name}-e{epoch}.ckpt")
     _save_via_temp(opt, path)
-
-
-# ---------------------------------------------------------------------------
-# 체크포인트 로드
-# ---------------------------------------------------------------------------
+    return path
 
 
 def load_training_checkpoint(
@@ -166,11 +143,6 @@ def load_training_checkpoint(
     optimizer: torch.optim.Optimizer | None = None,
     skip_optimizer: bool = False,
 ) -> tuple[torch.nn.Module, torch.optim.Optimizer | None, float, int]:
-    """학습 체크포인트를 로드한다.
-
-    Returns:
-        (model, optimizer, learning_rate, epoch)
-    """
     assert os.path.isfile(path), f"체크포인트를 찾을 수 없습니다: {path}"
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     epoch = checkpoint["iteration"]
@@ -197,7 +169,6 @@ def load_training_checkpoint(
 
 
 def latest_checkpoint_path(dir_path: str, regex: str = "G_*.pth") -> str:
-    """디렉토리에서 최신 체크포인트 경로를 반환한다."""
     f_list = glob.glob(os.path.join(dir_path, regex))
     f_list.sort(key=lambda f: int("".join(filter(str.isdigit, f))))
     return f_list[-1]
@@ -206,7 +177,6 @@ def latest_checkpoint_path(dir_path: str, regex: str = "G_*.pth") -> str:
 def _load_pretrained_filtered(
     model: torch.nn.Module, state: dict
 ) -> str:
-    """Shape이 일치하는 키만 로드한다 (PyTorch 2.6+ shape mismatch 대응)."""
     model_state = model.state_dict()
     filtered = {
         k: v for k, v in state.items()
@@ -230,11 +200,6 @@ def resume_or_load_pretrained(
     optim_d: torch.optim.Optimizer | None = None,
     pretrained_d_path: str | None = None,
 ) -> tuple[int, int]:
-    """체크포인트 복원 또는 pretrained 로드.
-
-    Returns:
-        (start_epoch, global_step)
-    """
     try:
         _, _, _, epoch = load_training_checkpoint(
             latest_checkpoint_path(ckpt_dir, ckpt_pattern),
