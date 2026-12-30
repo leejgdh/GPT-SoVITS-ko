@@ -3,7 +3,8 @@
     "log_interval": 100,
     "eval_interval": 500,
     "seed": 1234,
-    "epochs": 100,
+    "epochs": 25,
+    "save_every_epoch": 4,
     "learning_rate": 0.0001,
     "betas": [
       0.8,
@@ -21,6 +22,10 @@
     "c_kl": 1.0,
     "text_low_lr_rate": 0.4, 
     "grad_ckpt": false
+  },
+  "early_stopping": {
+    "val_ratio": 0.1,
+    "patience": 3
   },
   "data": {
     "max_wav_value": 32768.0,

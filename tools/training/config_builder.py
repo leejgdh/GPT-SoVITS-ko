@@ -6,64 +6,12 @@ import os
 import yaml
 from loguru import logger
 
-from tools.utils.download import ensure_file
+from tools.model_versions import FLOW_VERSIONS, MODEL_VERSIONS
 from tools.training.data_helpers import merge_partitioned_files
+from tools.utils.download import ensure_pretrained
 
-_HF_REPO = "lj1995/GPT-SoVITS"
 _DEFAULT_S1_TEMPLATE = "GPT_SoVITS/configs/s1longer-v2.yaml"
-
-
-PRETRAINED_S1 = {
-    "v2": (
-        "GPT_SoVITS/pretrained_models/gsv-v2final-pretrained/s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt",
-        "s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt",
-        "gsv-v2final-pretrained",
-    ),
-    "v3": ("GPT_SoVITS/pretrained_models/s1v3.ckpt", "s1v3.ckpt", None),
-    "v4": ("GPT_SoVITS/pretrained_models/s1v3.ckpt", "s1v3.ckpt", None),
-    "v2Pro": ("GPT_SoVITS/pretrained_models/s1v3.ckpt", "s1v3.ckpt", None),
-    "v2ProPlus": ("GPT_SoVITS/pretrained_models/s1v3.ckpt", "s1v3.ckpt", None),
-}
-
-S2_VITS_CONFIGS = {
-    "v2": (
-        "GPT_SoVITS/configs/s2.json",
-        "GPT_SoVITS/pretrained_models/gsv-v2final-pretrained/s2G2333k.pth",
-        "s2G2333k.pth",
-        "gsv-v2final-pretrained",
-    ),
-    "v2Pro": (
-        "GPT_SoVITS/configs/s2v2Pro.json",
-        "GPT_SoVITS/pretrained_models/v2Pro/s2Gv2Pro.pth",
-        "s2Gv2Pro.pth",
-        "v2Pro",
-    ),
-    "v2ProPlus": (
-        "GPT_SoVITS/configs/s2v2ProPlus.json",
-        "GPT_SoVITS/pretrained_models/v2Pro/s2Gv2ProPlus.pth",
-        "s2Gv2ProPlus.pth",
-        "v2Pro",
-    ),
-}
-
-DEFAULT_PRETRAINED_S2D = (
-    "GPT_SoVITS/pretrained_models/gsv-v2final-pretrained/s2D2333k.pth"
-)
-
-S2_CFM_CONFIGS = {
-    "v3": (
-        "GPT_SoVITS/configs/s2.json",
-        "GPT_SoVITS/pretrained_models/s2Gv3.pth",
-        "s2Gv3.pth",
-        None,
-    ),
-    "v4": (
-        "GPT_SoVITS/configs/s2.json",
-        "GPT_SoVITS/pretrained_models/gsv-v4-pretrained/s2Gv4.pth",
-        "s2Gv4.pth",
-        "gsv-v4-pretrained",
-    ),
-}
+_CFM_MAX_EPOCHS = 16
 
 
 def _derive_paths(voice_dir: str, version: str) -> tuple[str, str, str]:
@@ -97,9 +45,7 @@ def build_s1_config(
         config["data"]["bert_dir"] = os.path.join(preprocessed, "05_bert")
         config["model"]["bert"] = bert
 
-    s1_path, s1_filename, s1_subfolder = PRETRAINED_S1[version]
-    ensure_file(s1_path, _HF_REPO, filename=s1_filename, subfolder=s1_subfolder)
-    config["pretrained_s1"] = s1_path
+    config["pretrained_s1"] = ensure_pretrained(MODEL_VERSIONS[version].gpt)
 
     config["train"]["half_weights_save_dir"] = os.path.join(trained, "02_gpt_weights")
     config["train"]["exp_name"] = exp_name
@@ -122,6 +68,33 @@ def build_s1_config(
     return config_path
 
 
+def _build_s2_config(voice_dir: str, version: str, train_overrides: dict) -> str:
+    preprocessed, trained, exp_name = _derive_paths(voice_dir, version)
+    merge_partitioned_files(preprocessed)
+
+    model_version = MODEL_VERSIONS[version]
+    with open(model_version.train_config, "r") as f:
+        config = json.load(f)
+
+    config["data"]["exp_dir"] = preprocessed
+    config["s2_ckpt_dir"] = os.path.join(trained, "03_sovits_logs")
+    config["save_weight_dir"] = os.path.join(trained, "04_sovits_weights")
+    config["name"] = exp_name
+    config["version"] = version
+    config["model"]["version"] = version
+    config["train"]["pretrained_s2G"] = ensure_pretrained(model_version.sovits)
+    config["train"]["gpu_numbers"] = "0"
+    config["train"] |= {key: value for key, value in train_overrides.items() if value is not None}
+
+    config_path = os.path.join(trained, "s2_config.json")
+    os.makedirs(config["s2_ckpt_dir"], exist_ok=True)
+    os.makedirs(config["save_weight_dir"], exist_ok=True)
+    with open(config_path, "w") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
+    logger.info("s2 설정 생성: {}", config_path)
+    return config_path
+
+
 def build_s2_vits_config(
     voice_dir: str,
     version: str = "v2Pro",
@@ -130,64 +103,12 @@ def build_s2_vits_config(
     batch_size: int | None = None,
     save_every_epoch: int | None = None,
 ) -> str:
-    preprocessed, trained, exp_name = _derive_paths(voice_dir, version)
-    merge_partitioned_files(preprocessed)
-
-    if version not in S2_VITS_CONFIGS:
-        supported = list(S2_VITS_CONFIGS.keys())
-        raise ValueError(
-            f"VITS 학습은 {supported}만 지원합니다. v3/v4는 CFM 학습을 사용하세요."
-        )
-    s2_config_path, s2g_path, s2g_filename, s2g_subfolder = S2_VITS_CONFIGS[version]
-
-    with open(s2_config_path, "r") as f:
-        config = json.loads(f.read())
-
-    config["data"]["exp_dir"] = preprocessed
-    config["s2_ckpt_dir"] = os.path.join(trained, "03_sovits_logs")
-    config["name"] = exp_name
-    config["version"] = version
-    config["save_weight_dir"] = os.path.join(trained, "04_sovits_weights")
-    config["model"]["version"] = version
-
-    ensure_file(s2g_path, _HF_REPO, filename=s2g_filename, subfolder=s2g_subfolder)
-    config["train"]["pretrained_s2G"] = s2g_path
-
-    if os.path.exists(DEFAULT_PRETRAINED_S2D):
-        config["train"]["pretrained_s2D"] = DEFAULT_PRETRAINED_S2D
-    else:
-        try:
-            ensure_file(
-                DEFAULT_PRETRAINED_S2D,
-                _HF_REPO,
-                filename="s2D2333k.pth",
-                subfolder="gsv-v2final-pretrained",
-            )
-            config["train"]["pretrained_s2D"] = DEFAULT_PRETRAINED_S2D
-        except Exception:
-            config["train"]["pretrained_s2D"] = ""
-
-    config["train"]["epochs"] = 10
-    config["train"].setdefault("save_every_epoch", 4)
-    config["train"].setdefault("if_save_latest", 1)
-    config["train"].setdefault("if_save_every_weights", True)
-    config["train"].setdefault("gpu_numbers", "0")
-
-    if epochs is not None:
-        config["train"]["epochs"] = epochs
-    if batch_size is not None:
-        config["train"]["batch_size"] = batch_size
-    if save_every_epoch is not None:
-        config["train"]["save_every_epoch"] = save_every_epoch
-
-    config_path = os.path.join(trained, "s2_config.json")
-    os.makedirs(trained, exist_ok=True)
-    os.makedirs(config["s2_ckpt_dir"], exist_ok=True)
-    os.makedirs(config["save_weight_dir"], exist_ok=True)
-    with open(config_path, "w") as f:
-        json.dump(config, f, indent=2, ensure_ascii=False)
-    logger.info("s2 VITS 설정 생성: {}", config_path)
-    return config_path
+    return _build_s2_config(voice_dir, version, {
+        "pretrained_s2D": ensure_pretrained(MODEL_VERSIONS[version].sovits.replace("s2G", "s2D")),
+        "epochs": epochs,
+        "batch_size": batch_size,
+        "save_every_epoch": save_every_epoch,
+    })
 
 
 def build_s2_cfm_config(
@@ -198,46 +119,10 @@ def build_s2_cfm_config(
     batch_size: int | None = None,
     save_every_epoch: int | None = None,
 ) -> str:
-    preprocessed, trained, exp_name = _derive_paths(voice_dir, version)
-
-    if version not in S2_CFM_CONFIGS:
-        supported = list(S2_CFM_CONFIGS.keys())
-        raise ValueError(f"CFM 학습은 {supported}만 지원합니다.")
-    s2_config_path, s2g_path, s2g_filename, s2g_subfolder = S2_CFM_CONFIGS[version]
-
-    with open(s2_config_path, "r") as f:
-        config = json.loads(f.read())
-
-    config["data"]["exp_dir"] = preprocessed
-    config["s2_ckpt_dir"] = os.path.join(trained, "03_sovits_logs")
-    config["name"] = exp_name
-    config["version"] = version
-    config["save_weight_dir"] = os.path.join(trained, "04_sovits_weights")
-    config["model"]["version"] = version
-
-    ensure_file(s2g_path, _HF_REPO, filename=s2g_filename, subfolder=s2g_subfolder)
-    config["train"]["pretrained_s2G"] = s2g_path
-
-    config["train"]["epochs"] = 10
-    config["train"]["batch_size"] = 1
-    config["train"]["grad_ckpt"] = True
-    config["train"].setdefault("save_every_epoch", 4)
-    config["train"].setdefault("if_save_latest", 1)
-    config["train"].setdefault("if_save_every_weights", True)
-    config["train"].setdefault("gpu_numbers", "0")
-
-    if epochs is not None:
-        config["train"]["epochs"] = epochs
-    if batch_size is not None:
-        config["train"]["batch_size"] = batch_size
-    if save_every_epoch is not None:
-        config["train"]["save_every_epoch"] = save_every_epoch
-
-    config_path = os.path.join(trained, "s2_config.json")
-    os.makedirs(trained, exist_ok=True)
-    os.makedirs(config["s2_ckpt_dir"], exist_ok=True)
-    os.makedirs(config["save_weight_dir"], exist_ok=True)
-    with open(config_path, "w") as f:
-        json.dump(config, f, indent=2, ensure_ascii=False)
-    logger.info("s2 CFM 설정 생성: {}", config_path)
-    return config_path
+    return _build_s2_config(voice_dir, version, {
+        "grad_ckpt": True,
+        "lora_rank": FLOW_VERSIONS[version].lora_rank,
+        "epochs": _CFM_MAX_EPOCHS if epochs is None else epochs,
+        "batch_size": 1 if batch_size is None else batch_size,
+        "save_every_epoch": save_every_epoch,
+    })

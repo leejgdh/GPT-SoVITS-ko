@@ -115,8 +115,8 @@ uv run python main.py pipeline \
 | chinese-hubert-base | HuggingFace | step2-hubert |
 | sv (eres2netv2) | HuggingFace | step2-sv (v2Pro/v2ProPlus) |
 | s1v3.ckpt (GPT base) | HuggingFace | step3-train-gpt |
-| s2G v2Pro / v2 / v3 / v4 | HuggingFace | step3-train-sovits |
-| s2D discriminator | HuggingFace | step3-train-sovits |
+| s2G (고른 버전) | HuggingFace | step3-train-sovits |
+| s2D discriminator (고른 버전) | HuggingFace | step3-train-sovits (v2/v2Pro/v2ProPlus) |
 | vocoder (`v3` · `v4` · `v5`) | HuggingFace | 추론 |
 | klue-roberta-large (한국어 BERT) | HuggingFace | step2-bert, 추론 |
 | fast_langdetect lid.176.bin | HF (라이브러리 내장) | 추론 (언어 감지) |
@@ -165,7 +165,8 @@ uv run python main.py step3 --voice-dir data/voice/{agent_id} --version v2Pro
 uv run python main.py step4 --voice-dir data/voice/{agent_id} --version v2Pro --output-text "..."
 ```
 
-- GPT 학습은 검증 점수가 더 나아지지 않으면 스스로 멈추고, 점수가 가장 좋은 epoch 의 가중치만 남김. `--epochs` 는 GPT 에는 최대값, SoVITS 에는 학습할 횟수로 쓰임
+- GPT 와 SoVITS 학습은 검증 loss 가 더 낮아지지 않으면 스스로 멈추고, loss 가 가장 낮은 epoch 의 가중치만 남김
+- 최대 epoch 은 `--gpt-epochs` · `--sovits-epochs` 로 정함. `train-gpt` · `train-sovits` 에서는 `--epochs` 를 쓸것
 - GPU memory 가 모자라면 `--batch-size` 를 줄일것
 
 파이프라인 흐름:
@@ -353,7 +354,7 @@ emotions:
 | `v5turbo` | CFM / DiT | 48kHz. 4 step 으로 합성 |
 | `v5dev` | CFM / DiT | 48kHz. 32 step 으로 합성, 가장 무거움 |
 
-`--version v2Pro` 가 가장 균형 잡힘. `v3` 의 `super_sampling`(24k→48k) 은 모델 source 와 가중치가 repository 에 없어 적용되지 않음.
+`--version v2Pro` 가 가장 균형 잡힘. `v5turbo` 는 GPT 만 학습하고 SoVITS 는 기본 가중치를 씀. SoVITS 도 학습하려면 `--sovits-epochs` 를 지정할것. `v3` 의 `super_sampling`(24k→48k) 은 모델 source 와 가중치가 repository 에 없어 적용되지 않음.
 
 ---
 

@@ -7,7 +7,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-Version = Literal["v2", "v3", "v4", "v2Pro", "v2ProPlus"]
+from tools.model_versions import MODEL_VERSIONS
+
+Version = Literal[*MODEL_VERSIONS]
 RefLang = Literal["ko", "en", "ja"]
 Step = Literal["step1", "step2", "step3", "step4"]
 
@@ -36,7 +38,13 @@ class InferParams(VersionParams):
     ref_lang: RefLang | None = None
 
 
-class PipelineParams(TrainParams, InferParams):
+class Step3Params(VersionParams):
+    gpt_epochs: int | None = Field(None, gt=0)
+    sovits_epochs: int | None = Field(None, gt=0)
+    batch_size: int | None = Field(None, gt=0)
+
+
+class PipelineParams(Step3Params, InferParams):
     skip: list[Step] = Field(default_factory=list)
 
 
@@ -62,7 +70,7 @@ KINDS: dict[str, JobKind] = {
     "pipeline": _main("pipeline", PipelineParams, _REF_AUDIO),
     "step1": _main("step1", NoParams),
     "step2": _main("step2", VersionParams),
-    "step3": _main("step3", TrainParams),
+    "step3": _main("step3", Step3Params),
     "step4": _main("step4", InferParams, _REF_AUDIO),
     "isolate": _main("isolate", NoParams),
     "slice": _main("slice", NoParams, uses_gpu=False),

@@ -9,6 +9,8 @@ from loguru import logger
 
 from src.config.config import find_latest_weight
 from src.config.voice import VoiceProfile, load_voice_profile, save_voice_profile
+from tools.model_versions import MODEL_VERSIONS
+from tools.utils.download import ensure_pretrained
 
 ACTIVE_WEIGHTS_DIR = "weights"
 
@@ -31,6 +33,8 @@ def find_trained_weights(voice_dir: str, version: str) -> WeightPair | None:
     trained = _training_dir(voice_dir, version)
     gpt = find_latest_weight(os.path.join(trained, "02_gpt_weights"), "*.ckpt")
     sovits = find_latest_weight(os.path.join(trained, "04_sovits_weights"), "*.pth")
+    if sovits is None and not MODEL_VERSIONS[version].finetune_sovits:
+        sovits = ensure_pretrained(MODEL_VERSIONS[version].sovits)
     if gpt is None or sovits is None:
         return None
     return WeightPair(gpt=gpt, sovits=sovits)

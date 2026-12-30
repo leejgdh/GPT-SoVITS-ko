@@ -25,8 +25,9 @@ from pytorch_lightning import Trainer, seed_everything
 from pytorch_lightning.callbacks import ModelCheckpoint
 from pytorch_lightning.loggers import TensorBoardLogger
 
+from tools.model_versions import MODEL_VERSIONS
 from tools.training.best_weight import BestWeightKeeper
-from tools.training.config_builder import PRETRAINED_S1, build_s1_config
+from tools.training.config_builder import build_s1_config
 from tools.training.gpt_callbacks import BestWeightSaver
 
 logging.getLogger("numba").setLevel(logging.WARNING)
@@ -96,7 +97,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--voice-dir", default=None, help="캐릭터 음성 폴더 (예: data/voice/lunabi)")
     parser.add_argument(
         "--version", default="v2Pro",
-        choices=list(PRETRAINED_S1.keys()),
+        choices=list(MODEL_VERSIONS),
         help="모델 버전 (기본: v2Pro). step3/{version}/ 하위에 가중치를 저장한다.",
     )
     parser.add_argument(

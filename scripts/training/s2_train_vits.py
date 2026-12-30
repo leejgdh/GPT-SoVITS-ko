@@ -1,13 +1,3 @@
-# -*- coding: utf-8 -*-
-"""SoVITS (VITS) 모델 학습 (Stage 2).
-
---voice-dir 로 캐릭터 음성 폴더를 지정하면
-전처리 결과(step2)에서 데이터 경로를 자동 파생한다.
-
-출력:
-  - {voice-dir}/step3/{version}/03_sovits_logs/       (체크포인트 + 텐서보드)
-  - {voice-dir}/step3/{version}/04_sovits_weights/    (half-precision 가중치)
-"""
 from __future__ import annotations
 
 import warnings
@@ -19,12 +9,10 @@ import logging
 import os
 import sys
 
-# -- 경로 부트스트랩 --
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from _bootstrap import setup_paths
 
 setup_paths()
-# ---------------------------------------------------------------
 
 import torch
 import utils
@@ -40,15 +28,17 @@ from module.models import (
     MultiPeriodDiscriminator,
     SynthesizerTrn,
 )
+from module.speech_samples import load_speech_samples
 from torch.cuda.amp import GradScaler, autocast
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
+from tools.model_versions import SPEAKER_EMBEDDING_VERSIONS
+from tools.training.best_weight import BestWeightKeeper
 from tools.training.checkpoint import (
     resume_or_load_pretrained,
-    save_epoch_checkpoint,
     save_latest_checkpoint,
     save_weight_checkpoint,
 )
@@ -64,7 +54,9 @@ from tools.training.logging_utils import (
     setup_training_logger,
     summarize,
 )
-from tools.training.loop import TrainingState, backward_and_step
+from tools.training.loop import TrainingState, backward_and_step, run_epochs
+from tools.training.sample_split import fill_to_minimum, split_validation
+from tools.training.sovits_validation import vits_validation_loss
 
 logging.getLogger("matplotlib").setLevel(logging.INFO)
 logging.getLogger("h5py").setLevel(logging.INFO)
@@ -72,20 +64,13 @@ logging.getLogger("numba").setLevel(logging.INFO)
 
 configure_torch_backends()
 
-# 버킷 경계값 (시퀀스 길이 기준)
 _BUCKET_BOUNDARIES = [
     32, 300, 400, 500, 600, 700, 800, 900,
     1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900,
 ]
 
 
-# ---------------------------------------------------------------------------
-# 학습 루프
-# ---------------------------------------------------------------------------
-
-
 def train(hps):
-    """VITS (v1/v2/v2Pro/v2ProPlus) 학습."""
     device = get_device()
 
     setup_training_logger(hps.data.exp_dir)
@@ -93,8 +78,13 @@ def train(hps):
     writer = SummaryWriter(log_dir=hps.s2_ckpt_dir)
     torch.manual_seed(hps.train.seed)
 
-    # -- 데이터 로더 --
-    train_dataset = TextAudioSpeakerLoader(hps.data, version=hps.model.version)
+    is_pro = _is_pro(hps)
+    train_samples, val_samples = split_validation(
+        load_speech_samples(hps.data.exp_dir, hps.data.sampling_rate, hps.data.hop_length, with_sv=is_pro),
+        hps.early_stopping.val_ratio, hps.train.seed,
+    )
+    train_dataset = TextAudioSpeakerLoader(hps.data, fill_to_minimum(train_samples), with_sv=is_pro)
+    val_dataset = TextAudioSpeakerLoader(hps.data, val_samples, with_sv=is_pro)
     train_sampler = SingleGPUBucketSampler(
         train_dataset,
         hps.train.batch_size,
@@ -113,7 +103,6 @@ def train(hps):
         prefetch_factor=3,
     )
 
-    # -- 모델 생성 --
     net_g = SynthesizerTrn(
         hps.data.filter_length // 2 + 1,
         hps.train.segment_size // hps.data.hop_length,
@@ -129,7 +118,6 @@ def train(hps):
         if not param.requires_grad:
             logger.debug("{} not requires_grad", name)
 
-    # -- 옵티마이저 (text_embedding / encoder_text / mrte에 별도 LR 적용) --
     te_p = list(map(id, net_g.enc_p.text_embedding.parameters()))
     et_p = list(map(id, net_g.enc_p.encoder_text.parameters()))
     mrte_p = list(map(id, net_g.enc_p.mrte.parameters()))
@@ -156,7 +144,6 @@ def train(hps):
         eps=hps.train.eps,
     )
 
-    # -- 체크포인트 복원 또는 pretrained 로드 --
     start_epoch, global_step = resume_or_load_pretrained(
         ckpt_dir=hps.s2_ckpt_dir,
         model=net_g,
@@ -170,7 +157,6 @@ def train(hps):
     )
     state = TrainingState(global_step=global_step, epoch=start_epoch)
 
-    # -- 학습률 스케줄러 --
     scheduler_g = torch.optim.lr_scheduler.ExponentialLR(optim_g, gamma=hps.train.lr_decay, last_epoch=-1)
     scheduler_d = torch.optim.lr_scheduler.ExponentialLR(optim_d, gamma=hps.train.lr_decay, last_epoch=-1)
     for _ in range(start_epoch):
@@ -179,8 +165,7 @@ def train(hps):
 
     scaler = GradScaler(init_scale=hps.train.grad_scale_init, enabled=hps.train.fp16_run)
 
-    logger.info("start training from epoch {}", start_epoch)
-    for epoch in range(start_epoch, hps.train.epochs + 1):
+    def train_epoch(epoch: int) -> None:
         state.epoch = epoch
         _train_one_epoch(
             epoch, hps, net_g, net_d, optim_g, optim_d,
@@ -188,19 +173,40 @@ def train(hps):
         )
         scheduler_g.step()
         scheduler_d.step()
-    logger.info("training done")
+
+    def validate() -> float:
+        loss = vits_validation_loss(net_g, val_dataset, hps, device)
+        writer.add_scalar("loss/val", loss, state.global_step)
+        return loss
+
+    def save_weight(epoch: int) -> str:
+        return save_weight_checkpoint(
+            net_g.state_dict(), f"{hps.name}_e{epoch}_s{state.global_step}", epoch, state.global_step, hps,
+        )
+
+    def save_resume_point(epoch: int) -> None:
+        save_latest_checkpoint(net_g, optim_g, hps.train.learning_rate, epoch, hps.s2_ckpt_dir, prefix="G")
+        save_latest_checkpoint(net_d, optim_d, hps.train.learning_rate, epoch, hps.s2_ckpt_dir, prefix="D")
+
+    run_epochs(
+        start_epoch, hps.train,
+        BestWeightKeeper(hps.s2_ckpt_dir, hps.early_stopping.patience, resumed=start_epoch > 1),
+        train_epoch=train_epoch, validate=validate, save_weight=save_weight, save_resume_point=save_resume_point,
+    )
+
+
+def _is_pro(hps) -> bool:
+    return hps.model.version in SPEAKER_EMBEDDING_VERSIONS
 
 
 def _train_one_epoch(epoch, hps, net_g, net_d, optim_g, optim_d, scaler, train_loader, writer, state, device):
-    """1 에포크 학습 + 체크포인트 저장."""
     train_loader.batch_sampler.set_epoch(epoch)
-    is_pro = hps.model.version in {"v2Pro", "v2ProPlus"}
+    is_pro = _is_pro(hps)
 
     net_g.train()
     net_d.train()
 
     for batch_idx, data in enumerate(tqdm(train_loader)):
-        # -- 배치 텐서를 디바이스로 이동 --
         data = move_batch_to_device(data, device)
 
         if is_pro:
@@ -208,9 +214,8 @@ def _train_one_epoch(epoch, hps, net_g, net_d, optim_g, optim_d, scaler, train_l
         else:
             ssl, ssl_lengths, spec, spec_lengths, y, y_lengths, text, text_lengths = data
 
-        ssl = ssl.detach()  # ssl은 그래디언트 불필요
+        ssl = ssl.detach()
 
-        # ===== Discriminator 스텝 =====
         with autocast(enabled=hps.train.fp16_run):
             if is_pro:
                 (y_hat, kl_ssl, ids_slice, x_mask, z_mask, (z, z_p, m_p, logs_p, m_q, logs_q), stats_ssl) = net_g(
@@ -240,7 +245,6 @@ def _train_one_epoch(epoch, hps, net_g, net_d, optim_g, optim_d, scaler, train_l
 
         grad_norm_d = backward_and_step(loss_disc_all, optim_d, scaler, net_d.parameters())
 
-        # ===== Generator 스텝 =====
         with autocast(enabled=hps.train.fp16_run):
             y_d_hat_r, y_d_hat_g, fmap_r, fmap_g = net_d(y, y_hat)
             with autocast(enabled=False):
@@ -253,7 +257,6 @@ def _train_one_epoch(epoch, hps, net_g, net_d, optim_g, optim_d, scaler, train_l
         grad_norm_g = backward_and_step(loss_gen_all, optim_g, scaler, net_g.parameters())
         scaler.update()
 
-        # -- 텐서보드 로깅 --
         if state.global_step % hps.train.log_interval == 0:
             lr = optim_g.param_groups[0]["lr"]
             losses = [loss_disc, loss_gen, loss_fm, loss_mel, kl_ssl, loss_kl]
@@ -285,36 +288,6 @@ def _train_one_epoch(epoch, hps, net_g, net_d, optim_g, optim_d, scaler, train_l
 
         state.global_step += 1
 
-    # -- 에포크 종료 시 체크포인트 저장 --
-    if epoch % hps.train.save_every_epoch == 0:
-        if hps.train.if_save_latest:
-            save_latest_checkpoint(net_g, optim_g, hps.train.learning_rate, epoch, hps.s2_ckpt_dir, prefix="G")
-            save_latest_checkpoint(net_d, optim_d, hps.train.learning_rate, epoch, hps.s2_ckpt_dir, prefix="D")
-        else:
-            save_epoch_checkpoint(net_g, optim_g, hps.train.learning_rate, epoch, state.global_step, hps.s2_ckpt_dir, prefix="G")
-            save_epoch_checkpoint(net_d, optim_d, hps.train.learning_rate, epoch, state.global_step, hps.s2_ckpt_dir, prefix="D")
-
-        if hps.train.if_save_every_weights:
-            ckpt = net_g.state_dict()
-            model_version = hps.model.version if hps.model.version in {"v2Pro", "v2ProPlus"} else None
-            logger.info(
-                "saving ckpt %s_e%s:%s" % (
-                    hps.name, epoch,
-                    save_weight_checkpoint(
-                        ckpt, hps.name + "_e%s_s%s" % (epoch, state.global_step),
-                        epoch, state.global_step, hps,
-                        model_version=model_version,
-                    ),
-                )
-            )
-
-    logger.info("====> Epoch: {}".format(epoch))
-
-
-# ---------------------------------------------------------------------------
-# 메인
-# ---------------------------------------------------------------------------
-
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="SoVITS (VITS) 모델 학습")
@@ -324,9 +297,9 @@ def _parse_args() -> argparse.Namespace:
         help="JSON 설정 파일 경로 (--voice-dir 미지정 시 사용)",
     )
     parser.add_argument("--version", default="v2Pro", help="모델 버전 (기본: v2Pro)")
-    parser.add_argument("--epochs", type=int, default=None, help="학습 에포크 수")
+    parser.add_argument("--epochs", type=int, default=None, help="최대 에포크 수 (검증 loss 가 더 낮아지지 않으면 먼저 멈춤)")
     parser.add_argument("--batch-size", type=int, default=None, help="배치 크기")
-    parser.add_argument("--save-every-epoch", type=int, default=None, help="체크포인트 저장 주기")
+    parser.add_argument("--save-every-epoch", type=int, default=None, help="이어서 학습할 지점의 저장 주기")
     return parser.parse_args()
 
 

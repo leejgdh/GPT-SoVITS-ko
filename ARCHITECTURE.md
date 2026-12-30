@@ -74,7 +74,7 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 
 ## Model version
 
-버전별 사전 학습 가중치, 가중치 file 의 식별 번호, 합성 설정은 `tools/model_versions.py` 의 `MODEL_VERSIONS` 에만 둠.
+버전별 사전 학습 가중치, 학습 설정 file, 가중치 file 의 식별 번호, 합성 설정은 `tools/model_versions.py` 의 `MODEL_VERSIONS` 에만 둠.
 
 | 구분 | 버전 | 음성을 만드는 위치 |
 |---|---|---|
@@ -84,6 +84,7 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 - flow matching 버전은 mel 을 만든 뒤 vocoder 로 음성을 만듦. `v3` 는 BigVGAN, 나머지는 48kHz HiFi-GAN 임
 - `v5dev` · `v5turbo` 는 직전 조각의 끝부분을 다음 조각의 참조에 이어 붙이고, 여러 조각을 한 번에 묶어 합성하지 않음
 - LoRA 가중치는 `GPT_SoVITS/module/lora.py` 로 기본 가중치에 합쳐서 load 함
+- `v5dev` · `v5turbo` 의 SoVITS 는 LoRA 로 학습함. `v5turbo` 는 `--sovits-epochs` 를 지정할 때만 SoVITS 를 학습하고, 지정하지 않으면 기본 가중치를 등록함
 
 ## voice 점유
 
@@ -122,18 +123,19 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 - 512 token 이 넘는 글은 나눠서 특징을 뽑은 뒤 이어 붙임
 - SoVITS 학습은 BERT 를 쓰지 않음
 
-## GPT 학습 종료
+## 학습 종료
 
 | 위치 | 하는 일 |
 |---|---|
 | `tools/training/sample_split.py` | 음성을 학습용과 검증용으로 나눔 |
-| `GPT_SoVITS/AR/models/t2s_lightning_module.py` | epoch 마다 검증용 음성의 loss 를 잼 |
+| `GPT_SoVITS/AR/models/t2s_lightning_module.py` | epoch 마다 GPT 의 검증 loss 를 잼 |
+| `tools/training/sovits_validation.py` | epoch 마다 SoVITS 의 검증 loss 를 잼 |
 | `tools/training/best_weight.py` | 검증 loss 가 가장 낮은 epoch 의 가중치만 남기고 멈출 시점을 정함 |
 | `tools/training/gpt_callbacks.py` | GPT 학습에서 `best_weight.py` 를 부름 |
+| `tools/training/loop.py` | SoVITS 학습에서 `best_weight.py` 를 부름 |
 
-- 검증용 비율 · 기다리는 epoch 수 · 최대 epoch 은 `GPT_SoVITS/configs/s1longer-v2.yaml` 에 있음
+- 검증용 비율 · 기다리는 epoch 수 · 최대 epoch 은 GPT 가 `GPT_SoVITS/configs/s1longer-v2.yaml`, SoVITS 가 `GPT_SoVITS/configs/s2*.json` 에 있음. flow matching 버전의 최대 epoch 은 `tools/training/config_builder.py` 에 있음
 - 가장 낮은 검증 loss 와 가중치 경로는 학습 log folder 의 `best_weight.json` 에 기록함. 학습을 재개할 때 그 가중치 file 이 없으면 다시 찾음
-- SoVITS 는 정해진 epoch 만큼 학습함
 
 ## 말투 · 음색 선택
 

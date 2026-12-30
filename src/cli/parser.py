@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 
+from tools.model_versions import MODEL_VERSIONS
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -24,7 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     def _add_version(sp: argparse.ArgumentParser) -> None:
         sp.add_argument(
             "--version", default="v2Pro",
-            choices=["v2", "v3", "v4", "v2Pro", "v2ProPlus"],
+            choices=list(MODEL_VERSIONS),
             help="모델 버전 (기본: v2Pro)",
         )
 
@@ -38,7 +40,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_voice_dir(sp_pipe)
     _add_version(sp_pipe)
     sp_pipe.add_argument("--output-text", required=True, help="Step 4에서 합성할 텍스트")
-    sp_pipe.add_argument("--epochs", type=int, default=None, help="학습 에포크 수")
+    sp_pipe.add_argument("--gpt-epochs", type=int, default=None, help="GPT 최대 에포크 수")
+    sp_pipe.add_argument("--sovits-epochs", type=int, default=None, help="SoVITS 최대 에포크 수")
     sp_pipe.add_argument("--batch-size", type=int, default=None, help="배치 크기")
     sp_pipe.add_argument("--ref-audio", default=None, help="Step 4 참조 오디오")
     sp_pipe.add_argument("--ref-text", default=None, help="Step 4 참조 텍스트")
@@ -103,21 +106,22 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(sp_s3)
     _add_voice_dir(sp_s3)
     _add_version(sp_s3)
-    sp_s3.add_argument("--epochs", type=int, default=None)
+    sp_s3.add_argument("--gpt-epochs", type=int, default=None, help="GPT 최대 에포크 수")
+    sp_s3.add_argument("--sovits-epochs", type=int, default=None, help="SoVITS 최대 에포크 수")
     sp_s3.add_argument("--batch-size", type=int, default=None)
 
     sp = sub.add_parser("train-gpt", help="Step3-1: GPT AR 모델 학습")
     _add_common(sp)
     _add_voice_dir(sp)
     _add_version(sp)
-    sp.add_argument("--epochs", type=int, default=None)
+    sp.add_argument("--epochs", type=int, default=None, help="최대 에포크 수")
     sp.add_argument("--batch-size", type=int, default=None)
 
     sp = sub.add_parser("train-sovits", help="Step3-2: SoVITS 모델 학습")
     _add_common(sp)
     _add_voice_dir(sp)
     _add_version(sp)
-    sp.add_argument("--epochs", type=int, default=None)
+    sp.add_argument("--epochs", type=int, default=None, help="최대 에포크 수")
     sp.add_argument("--batch-size", type=int, default=None)
 
     sp_s4 = sub.add_parser("step4", help="추론 + voice.yaml 자동 생성")

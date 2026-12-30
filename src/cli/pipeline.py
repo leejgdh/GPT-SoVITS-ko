@@ -21,19 +21,11 @@ from src.voices.cleanup import execute_cleanup, human_size, plan_cleanup
 from src.voices.labels import APPROVED, PENDING, REJECTED, read_labels, write_labels
 from src.voices.weights import WeightPair, activate_weights, find_trained_weights, move_active_out_of_training
 from src.voices.workspace import ensure_voice_yaml
+from tools.model_versions import FLOW_VERSIONS, MODEL_VERSIONS, SPEAKER_EMBEDDING_VERSIONS
 
 
 _PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 
-_SOVITS_TRAIN_SCRIPT = {
-    "v2": "scripts/training/s2_train_vits.py",
-    "v2Pro": "scripts/training/s2_train_vits.py",
-    "v2ProPlus": "scripts/training/s2_train_vits.py",
-    "v3": "scripts/training/s2_train_cfm.py",
-    "v4": "scripts/training/s2_train_cfm.py",
-}
-
-_SV_VERSIONS = {"v2Pro", "v2ProPlus"}
 _KOREAN_BERT = "klue-roberta-large"
 
 
@@ -232,8 +224,8 @@ def run_train_sovits(
     voice_dir: str, version: str,
     epochs: int | None = None, batch_size: int | None = None,
 ) -> None:
-    sovits_script = _SOVITS_TRAIN_SCRIPT[version]
-    cmd = [sys.executable, sovits_script,
+    script = "s2_train_cfm.py" if version in FLOW_VERSIONS else "s2_train_vits.py"
+    cmd = [sys.executable, f"scripts/training/{script}",
            "--voice-dir", voice_dir, "--version", version]
     if epochs is not None:
         cmd += ["--epochs", str(epochs)]
@@ -255,20 +247,23 @@ def run_step2(voice_dir: str, version: str) -> None:
     run_get_text(voice_dir, version)
     run_get_bert(voice_dir, version)
     run_get_hubert(voice_dir, version)
-    if version in _SV_VERSIONS:
+    if version in SPEAKER_EMBEDDING_VERSIONS:
         run_get_sv(voice_dir, version)
     run_get_semantic(voice_dir, version)
 
 
 def run_step3(
     voice_dir: str, version: str,
-    epochs: int | None = None, batch_size: int | None = None,
+    gpt_epochs: int | None = None, sovits_epochs: int | None = None, batch_size: int | None = None,
 ) -> None:
     _require_bert_features(voice_dir, version)
     move_active_out_of_training(voice_dir, version)
     _clean_step_dir(voice_dir, "step3", version, "학습")
-    run_train_gpt(voice_dir, version, epochs, batch_size)
-    run_train_sovits(voice_dir, version, epochs, batch_size)
+    run_train_gpt(voice_dir, version, gpt_epochs, batch_size)
+    if sovits_epochs is None and not MODEL_VERSIONS[version].finetune_sovits:
+        logger.info("SoVITS 는 학습하지 않고 기본 가중치를 사용합니다 (version={})", version)
+        return
+    run_train_sovits(voice_dir, version, sovits_epochs, batch_size)
 
 
 def run_step4(
@@ -392,7 +387,7 @@ def cmd_step3(args: argparse.Namespace) -> None:
     setup_logger("step3", level="DEBUG" if args.verbose else "INFO")
     logger.info("=== Step 3 시작: {} (version={}) ===", args.voice_dir, args.version)
     t0 = time.time()
-    run_step3(args.voice_dir, args.version, args.epochs, args.batch_size)
+    run_step3(args.voice_dir, args.version, args.gpt_epochs, args.sovits_epochs, args.batch_size)
     logger.info("=== Step 3 완료 ({:.0f}초) ===", time.time() - t0)
     logger.info(
         "[다음 단계] python main.py step4 --voice-dir {} --version {} --output-text '합성할 텍스트'",
@@ -462,7 +457,7 @@ def cmd_pipeline(args: argparse.Namespace) -> None:
     if "step2" not in skip:
         run_step2(voice_dir, version)
     if "step3" not in skip:
-        run_step3(voice_dir, version, args.epochs, args.batch_size)
+        run_step3(voice_dir, version, args.gpt_epochs, args.sovits_epochs, args.batch_size)
     if "step4" not in skip:
         run_step4(
             voice_dir, version, args.output_text,
