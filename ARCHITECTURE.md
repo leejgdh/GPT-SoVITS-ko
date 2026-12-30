@@ -83,6 +83,17 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 - 같은 voice 의 편집끼리는 들어온 순서대로 처리함
 - server 를 거친 요청만 대상임. CLI 로 직접 실행한 학습 command 는 포함하지 않음
 
+## 글 나누기
+
+| 위치 | 하는 일 |
+|---|---|
+| `GPT_SoVITS/TTS_infer_pack/text_segmentation_method.py` | 요청의 `text_split_method` 별로 글을 나눔 |
+| `GPT_SoVITS/TTS_infer_pack/TextPreprocessor.py` | 문장부호 정규화, 짧은 조각 합치기, 510자가 넘는 조각 나누기 |
+
+- 일반 합성과 스트리밍 합성이 같은 결과를 씀
+- 510자가 넘는 조각은 문장부호, 공백, 숫자 앞 순서로 자를 자리를 찾음
+- 말할 글자가 없는 글은 일반 합성에서 1초 무음, 스트리밍에서 음성 없는 완료 event 가 됨
+
 ## 한국어 BERT
 
 | 단계 | 위치 | 하는 일 |
@@ -94,6 +105,7 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 | 합성 | `GPT_SoVITS/TTS_infer_pack/TTS.py` | GPT 가중치에 기록된 BERT 를 load |
 
 - BERT 이름이 기록되지 않은 가중치, 한국어가 아닌 글, `word2ph` 를 만들지 못한 글은 0 으로 채운 특징을 씀
+- 512 token 이 넘는 글은 나눠서 특징을 뽑은 뒤 이어 붙임
 - SoVITS 학습은 BERT 를 쓰지 않음
 
 ## GPT 학습 종료

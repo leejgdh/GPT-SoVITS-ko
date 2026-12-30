@@ -36,15 +36,10 @@ class KoreanBert:
     def extract(self, text: str, word2ph: list[int]) -> torch.Tensor:
         if len(text) != len(word2ph):
             raise ValueError(f"글자 수와 word2ph 길이가 다름: {len(text)} != {len(word2ph)}")
-        encoded = self._tokenizer(text, return_tensors="pt", return_offsets_mapping=True)
-        offsets = encoded.pop("offset_mapping")[0].tolist()
-        inputs = {
-            "input_ids": encoded["input_ids"].to(self._device),
-            "attention_mask": encoded["attention_mask"].to(self._device),
-        }
-        hidden = self._model(**inputs, output_hidden_states=True).hidden_states[_FEATURE_LAYER][0]
+        encoded = self._tokenizer(text, add_special_tokens=False, return_offsets_mapping=True, verbose=False)
+        hidden = self._hidden_states(encoded["input_ids"])
         char_to_token = [0] * len(text)
-        for token_index, (start, end) in enumerate(offsets):
+        for token_index, (start, end) in enumerate(encoded["offset_mapping"], start=1):
             for char_index in range(start, end):
                 char_to_token[char_index] = token_index
         for char_index in range(1, len(text)):
@@ -53,3 +48,13 @@ class KoreanBert:
         token_index = torch.tensor(char_to_token, device=hidden.device)
         repeats = torch.tensor(word2ph, device=hidden.device)
         return hidden[token_index.repeat_interleave(repeats)].T.float()
+
+    def _hidden_states(self, token_ids: list[int]) -> torch.Tensor:
+        window = self._tokenizer.model_max_length - self._tokenizer.num_special_tokens_to_add()
+        states = [self._encode(token_ids[i : i + window]) for i in range(0, max(len(token_ids), 1), window)]
+        return torch.cat([states[0][:1], *(state[1:-1] for state in states)])
+
+    def _encode(self, token_ids: list[int]) -> torch.Tensor:
+        input_ids = torch.tensor([[self._tokenizer.cls_token_id, *token_ids, self._tokenizer.sep_token_id]], device=self._device)
+        output = self._model(input_ids=input_ids, attention_mask=torch.ones_like(input_ids), output_hidden_states=True)
+        return output.hidden_states[_FEATURE_LAYER][0]

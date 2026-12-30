@@ -1,6 +1,5 @@
 import os
 import sys
-import threading
 
 from loguru import logger
 from tqdm import tqdm
@@ -14,7 +13,6 @@ from dataclasses import dataclass
 import torch
 from feature_extractor.korean_bert import FEATURE_DIM, KoreanBert
 from text.LangSegmenter import LangSegmenter
-from typing import List
 from text.cleaner import clean_text
 from text.punctuation import normalize_punctuation
 from text import cleaned_text_to_sequence
@@ -55,6 +53,14 @@ def merge_short_text_in_array(texts: str, threshold: int) -> list:
     return result
 
 
+def _is_speakable(text: str) -> bool:
+    return re.search(r"\w", text) is not None
+
+
+def _ended(text: str, mark: str) -> str:
+    return text if text[-1] in splits else text + mark
+
+
 _BERT_CACHE_MAX_PHONES = 4096
 
 
@@ -76,53 +82,31 @@ class TextPreprocessor:
             device=device,
         )
 
-    def preprocess(self, text: str, lang: str, text_split_method: str, version: str = "v2") -> List[SegmentFeatures]:
-        logger.info("텍스트 분할")
-        text = normalize_punctuation(text)
-        texts = self.pre_seg_text(text, lang, text_split_method)
-        result = []
+    def features_of(self, texts: list[str], lang: str, version: str) -> list[SegmentFeatures]:
         logger.info("텍스트 음소 변환")
-        for text in tqdm(texts):
-            features = self.extract_features(text, lang, version)
-            if features.norm_text == "":
-                continue
-            result.append(features)
-        return result
+        features = [self.extract_features(text, lang, version) for text in tqdm(texts)]
+        return [item for item in features if item.norm_text != ""]
 
-    def pre_seg_text(self, text: str, lang: str, text_split_method: str):
-        text = text.strip("\n")
-        if len(text) == 0:
+    def segment(self, text: str, lang: str, text_split_method: str) -> list[str]:
+        logger.info("텍스트 분할")
+        text = normalize_punctuation(text).strip("\n")
+        if not _is_speakable(text):
             return []
         if text[0] not in splits and len(get_first(text)) < 4:
             text = "。" + text if lang != "en" else "." + text
         logger.debug("실제 입력된 목표 텍스트: {}", text)
 
-        seg_method = get_seg_method(text_split_method)
-        text = seg_method(text)
-
-        while "\n\n" in text:
-            text = text.replace("\n\n", "\n")
-
-        _texts = text.split("\n")
-        _texts = self.filter_text(_texts)
-        _texts = merge_short_text_in_array(_texts, 5)
-        texts = []
-
-        for text in _texts:
-            if len(text.strip()) == 0:
+        lines = [line for line in get_seg_method(text_split_method)(text).split("\n") if line.strip()]
+        segments = []
+        for line in merge_short_text_in_array(lines, 5):
+            if not _is_speakable(line):
                 continue
-            if not re.sub("\W+", "", text):
-                continue
-            if text[-1] not in splits:
-                text += "。" if lang != "en" else "."
+            for piece in split_big_text(_ended(line, "。" if lang != "en" else ".")):
+                if _is_speakable(piece):
+                    segments.append(_ended(piece.rstrip(), ","))
 
-            if len(text) > 510:
-                texts.extend(split_big_text(text))
-            else:
-                texts.append(text)
-
-        logger.debug("실제 입력된 목표 텍스트(분절 후): {}", texts)
-        return texts
+        logger.debug("실제 입력된 목표 텍스트(분절 후): {}", segments)
+        return segments
 
     def extract_features(self, text: str, language: str, version: str, final: bool = False) -> SegmentFeatures:
         text = re.sub(r' {2,}', ' ', text)
@@ -187,14 +171,3 @@ class TextPreprocessor:
         if n <= _BERT_CACHE_MAX_PHONES:
             return self._bert_zeros[:, :n]
         return torch.zeros((FEATURE_DIM, n), dtype=torch.float32, device=self.device)
-
-    def filter_text(self, texts):
-        _text = []
-        if all(text in [None, " ", "\n", ""] for text in texts):
-            raise ValueError("유효한 텍스트를 입력하세요")
-        for text in texts:
-            if text in [None, " ", ""]:
-                pass
-            else:
-                _text.append(text)
-        return _text

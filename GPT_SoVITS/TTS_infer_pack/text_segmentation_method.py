@@ -43,6 +43,8 @@ splits = {
 _CLAUSE_MARKS = frozenset({",", ".", ";", "?", "!", "、", "，", "。", "？", "！", "：", "…"})
 _GROUPED_NUMBER = re.compile(r"(?<!\d)\d{1,3}(?:,\d{3})+(?!\d)")
 _MARK_BETWEEN_DIGITS = re.compile(r"(?<=\d)[.:](?=\d)")
+_NUMBER = re.compile(r"\d+(?:[.,:/~-]\d+)*")
+MAX_SEGMENT_CHARS = 510
 
 
 def _marks_in_numbers(text: str) -> set[int]:
@@ -65,21 +67,31 @@ def split_after_marks(text: str, marks: Collection[str]) -> list[str]:
     return pieces
 
 
-def split_big_text(text, max_len=510):
-    result = []
-    current_segment = ""
+def split_big_text(text: str, max_len: int = MAX_SEGMENT_CHARS) -> list[str]:
+    pieces = []
+    while len(text) > max_len:
+        cut = _cut_position(text, max_len)
+        pieces.append(text[:cut])
+        text = text[cut:]
+    if text:
+        pieces.append(text)
+    return pieces
 
-    for segment in split_after_marks(text, splits):
-        if len(current_segment + segment) > max_len:
-            result.append(current_segment)
-            current_segment = segment
-        else:
-            current_segment += segment
 
-    if current_segment:
-        result.append(current_segment)
-
-    return result
+def _cut_position(text: str, max_len: int) -> int:
+    in_numbers = _marks_in_numbers(text)
+    after_marks = [i + 1 for i in range(max_len) if text[i] in splits and i not in in_numbers]
+    if after_marks:
+        return after_marks[-1]
+    after_spaces = [i + 1 for i in range(max_len) if text[i].isspace()]
+    if after_spaces:
+        return after_spaces[-1]
+    for number in _NUMBER.finditer(text):
+        if number.start() >= max_len:
+            break
+        if 0 < number.start() and number.end() > max_len:
+            return number.start()
+    return max_len
 
 
 def split(todo_text):
@@ -91,10 +103,7 @@ def split(todo_text):
 
 @register_method("cut0")
 def cut0(inp):
-    if not set(inp).issubset(punctuation):
-        return inp
-    else:
-        return "/n"
+    return inp
 
 
 @register_method("cut1")
@@ -149,7 +158,7 @@ def cut3(inp):
 @register_method("cut4")
 def cut4(inp):
     inp = inp.strip("\n")
-    opts = re.split(r"(?<!\d)\.(?!\d)", inp.strip("."))
+    opts = [item.rstrip(".") for item in split_after_marks(inp, {"."})]
     opts = [item for item in opts if not set(item).issubset(punctuation)]
     return "\n".join(opts)
 

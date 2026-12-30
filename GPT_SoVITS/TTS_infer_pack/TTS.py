@@ -651,8 +651,9 @@ class TTS:
 
         t1 = time.perf_counter()
         data: list = None
+        texts = self.text_preprocessor.segment(text, text_lang, text_split_method)
         if not (return_fragment or streaming_mode):
-            data = self.text_preprocessor.preprocess(text, text_lang, text_split_method, self.configs.version)
+            data = self.text_preprocessor.features_of(texts, text_lang, self.configs.version)
             if len(data) == 0:
                 yield SynthesizedAudio(16000, np.zeros(16000, dtype=np.int16))
                 return
@@ -668,21 +669,10 @@ class TTS:
                 precision=self.precision,
             )
         else:
-            logger.info("텍스트 분할")
-            texts = self.text_preprocessor.pre_seg_text(text, text_lang, text_split_method)
-            data = []
-            for i in range(len(texts)):
-                if i % batch_size == 0:
-                    data.append([])
-                data[-1].append(texts[i])
+            data = [texts[i : i + batch_size] for i in range(0, len(texts), batch_size)]
 
             def make_batch(batch_texts):
-                batch_data = []
-                logger.info("텍스트 음소 변환")
-                for text in tqdm(batch_texts):
-                    batch_data.append(
-                        self.text_preprocessor.extract_features(text, text_lang, self.configs.version)
-                    )
+                batch_data = self.text_preprocessor.features_of(batch_texts, text_lang, self.configs.version)
                 if len(batch_data) == 0:
                     return None
                 batch, _ = self.to_batch(
