@@ -251,10 +251,17 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 | `stream_format` | string | - | `audio`(기본, 완성된 본문 한 번) / `sse` (`speech.audio.delta` · `speech.audio.done` 이벤트) |
 | `emotion` | string | - | 확장. 말투를 가져올 voice 의 감정 프리셋 (기본: `default`) |
 | `style_voice` | string | - | 확장. 말투를 가져올 Voice Profile 이름 (기본: `voice` 와 같음). `voice` 와 `version` 이 같아야 하고 `v3` · `v4` 는 지원하지 않음 |
+| `word_timestamps` | bool | - | 확장. 단어별 시작 · 끝 시각을 `speech.audio.words` 이벤트로 함께 받음 (기본: `false`). `stream_format` 이 `sse` 일 때만 쓸 수 있고 `v3` · `v4` 는 지원하지 않음 |
 | `text_lang` | string | - | 확장. `ko` / `ja` / `en` / `auto` (기본: `ko`) |
 | `seed` · `temperature` · `top_k` 등 | | - | 확장. 합성 파라미터 (Swagger 참조) |
 
 오류는 `{"error": {"message", "type", "param", "code"}}` 형식이다.
+
+`speech.audio.words` 이벤트는 같은 조각의 `speech.audio.delta` 바로 앞에 옴. 시각은 전체 음성의 처음부터 센 초이고, `word` 는 앞뒤 문장부호를 뺀 글임. 일본어는 띄어쓰기가 없어 구절 단위로 나옴.
+
+```json
+{"type": "speech.audio.words", "sample_rate": 32000, "words": [{"word": "안녕하세요", "start": 0.065, "end": 0.83}]}
+```
 
 ### 그 외
 

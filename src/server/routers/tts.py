@@ -6,7 +6,9 @@ import subprocess
 import time
 import wave
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from io import BytesIO
+from typing import TYPE_CHECKING
 
 import anyio
 import numpy as np
@@ -29,6 +31,9 @@ from src.server.blocking import run_blocking
 from src.server.context import ServiceContext, VoiceSelection
 from src.server.paths import is_within
 
+if TYPE_CHECKING:
+    from GPT_SoVITS.TTS_infer_pack.TTS import SynthesizedAudio
+
 router = APIRouter()
 
 
@@ -40,6 +45,7 @@ class SpeechRequest(BaseModel):
     response_format: str = "mp3"
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
     stream_format: str = "audio"
+    word_timestamps: bool = False
     emotion: str = "default"
     text_lang: str = "ko"
     ref_audio_path: str | None = None
@@ -61,6 +67,12 @@ class SpeechRequest(BaseModel):
     overlap_length: int = 2
     min_chunk_length: int = 16
     volume: float = 1.0
+
+
+@dataclass(frozen=True)
+class _SpeechChunk:
+    audio: bytes
+    words: dict | None = None
 
 
 _RESPONSE_FORMATS: dict[str, tuple[str, str]] = {
@@ -191,6 +203,10 @@ def _check_params(
             f" (supported: {', '.join(_STREAM_FORMATS)})",
             param="stream_format", code="unsupported_format",
         )
+    if body.word_timestamps and body.stream_format != "sse":
+        return openai_error(
+            400, "word_timestamps 는 stream_format 이 sse 일 때만 쓸 수 있습니다", param="word_timestamps",
+        )
     if not req.get("ref_audio_path"):
         return openai_error(400, "ref_audio_path is required", param="ref_audio_path")
     if body.text_lang.lower() not in supported_languages:
@@ -225,34 +241,49 @@ def _encode(audio: np.ndarray, sample_rate: int, media_type: str, volume: float)
 def _synthesize_whole(
     ctx: ServiceContext, selection: VoiceSelection, req: dict, media_type: str, volume: float,
 ) -> bytes:
-    [(sample_rate, audio)] = ctx.synthesize(selection, req)
-    return _encode(audio, sample_rate, media_type, volume)
+    [audio] = ctx.synthesize(selection, req)
+    return _encode(audio.samples, audio.sample_rate, media_type, volume)
+
+
+def _words_event(audio: SynthesizedAudio, offset: float) -> dict:
+    return {
+        "type": "speech.audio.words",
+        "sample_rate": audio.sample_rate,
+        "words": [
+            {"word": w.text, "start": round(offset + w.start, 3), "end": round(offset + w.end, 3)}
+            for w in audio.words
+        ],
+    }
 
 
 async def _synthesize_chunks(
     ctx: ServiceContext, selection: VoiceSelection, req: dict, media_type: str, volume: float,
-) -> AsyncGenerator[bytes]:
+) -> AsyncGenerator[_SpeechChunk]:
     async with ctx.lock:
         fragments = ctx.synthesize(selection, req)
         first = True
-        while (fragment := await run_blocking(next, fragments, None)) is not None:
-            sample_rate, audio = fragment
+        elapsed = 0.0
+        while (audio := await run_blocking(next, fragments, None)) is not None:
             if first and media_type == "wav":
-                yield _wave_header_chunk(sample_rate=sample_rate)
+                yield _SpeechChunk(_wave_header_chunk(sample_rate=audio.sample_rate))
             first = False
-            yield await run_blocking(_encode, audio, sample_rate, media_type, volume)
+            encoded = await run_blocking(_encode, audio.samples, audio.sample_rate, media_type, volume)
+            yield _SpeechChunk(encoded, _words_event(audio, elapsed) if req["word_timestamps"] else None)
+            elapsed += len(audio.samples) / audio.sample_rate
 
 
 async def _sse_events(
-    first: bytes | None, rest: AsyncGenerator[bytes], voice_name: str, text: str, started_at: float,
+    first: _SpeechChunk | None, rest: AsyncGenerator[_SpeechChunk], voice_name: str, text: str, started_at: float,
 ) -> AsyncGenerator[str]:
     result = "error"
     total = 0
     try:
         chunk = first
         while chunk is not None:
-            total += len(chunk)
-            yield _sse({"type": "speech.audio.delta", "audio": base64.b64encode(chunk).decode()})
+            total += len(chunk.audio)
+            if chunk.words is not None:
+                yield _sse(chunk.words)
+            yield _sse({"type": "speech.audio.delta", "audio": base64.b64encode(chunk.audio).decode()})
             chunk = await anext(rest, None)
         result = "ok"
     except Exception:
@@ -271,7 +302,7 @@ async def _sse_events(
 
 
 class _SpeechStream(StreamingResponse):
-    def __init__(self, events: AsyncGenerator[str], chunks: AsyncGenerator[bytes]) -> None:
+    def __init__(self, events: AsyncGenerator[str], chunks: AsyncGenerator[_SpeechChunk]) -> None:
         super().__init__(events, media_type="text/event-stream")
         self._events = events
         self._chunks = chunks
@@ -353,6 +384,11 @@ async def create_speech(request: Request, body: SpeechRequest):
     mismatch = _style_mismatch(voice, style)
     if mismatch is not None:
         return mismatch
+    if body.word_timestamps and voice.version in _SHARED_REF_VERSIONS:
+        return openai_error(
+            400, f"{voice.version} 은 word_timestamps 를 지원하지 않습니다",
+            param="word_timestamps", code="word_timestamps_unsupported",
+        )
     selection = VoiceSelection(voice.name, style.name)
 
     if body.ref_audio_path and not is_within(ctx.config.voices_dir, body.ref_audio_path):

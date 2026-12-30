@@ -157,9 +157,9 @@ def main() -> None:
 
     # 합성 실행
     logger.info("합성 시작: \"{}\"", target_text[:50] + "..." if len(target_text) > 50 else target_text)
-    for sr, audio_data in tts.synthesize(req):
-        sf.write(args.output, audio_data, sr)
-        logger.info("오디오 저장 완료: {} ({:.1f}초)", args.output, len(audio_data)/sr)
+    for audio in tts.synthesize(req):
+        sf.write(args.output, audio.samples, audio.sample_rate)
+        logger.info("오디오 저장 완료: {} ({:.1f}초)", args.output, len(audio.samples) / audio.sample_rate)
         break
 
 

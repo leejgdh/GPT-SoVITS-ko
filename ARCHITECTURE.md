@@ -106,6 +106,21 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 - `src/server/context.py` 가 두 선택을 비교해 바뀐 쪽의 가중치만 다시 올림
 - 두 voice 의 `version` 이 같아야 하고, 참조 음성의 전사와 음색을 한 묶음으로 쓰는 `v3` · `v4` 는 지원하지 않음
 
+## 단어 시각
+
+`word_timestamps` 요청에서만 계산함. 합성 결과는 바뀌지 않음.
+
+| 위치 | 하는 일 |
+|---|---|
+| `GPT_SoVITS/TTS_infer_pack/TextPreprocessor.py` | 문장 조각을 언어별로 나눈 글과 글자별 음소 수를 남김 |
+| `GPT_SoVITS/TTS_infer_pack/word_timing.py` | 원문 단어를 음소 범위에 맞추고, SoVITS 의 음소 attention 을 시간 순서대로 따라가 단어별 시각을 정함 |
+| `GPT_SoVITS/TTS_infer_pack/TTS.py` | 조각별 시각을 전체 음성의 시각으로 옮겨 음성과 함께 돌려줌 |
+| `src/server/routers/tts.py` | `speech.audio.words` 이벤트로 보냄 |
+| `tools/tts-demo.html` | 파형과 단어 목록에 표시 |
+
+- 숫자처럼 읽는 글이 원문과 다른 단어는 앞뒤의 같은 단어를 기준으로 짝지음
+- 쉬는 자리의 단어 경계는 실제로 조용한 구간에 맞춤
+
 ## 외부 연동
 
 | 대상 | 용도 |

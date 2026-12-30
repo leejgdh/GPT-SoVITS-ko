@@ -9,10 +9,12 @@ now_dir = os.getcwd()
 sys.path.append(now_dir)
 
 import re
+from dataclasses import dataclass
+
 import torch
 from feature_extractor.korean_bert import FEATURE_DIM, KoreanBert
 from text.LangSegmenter import LangSegmenter
-from typing import Dict, List, Tuple
+from typing import List
 from text.cleaner import clean_text
 from text.punctuation import normalize_punctuation
 from text import cleaned_text_to_sequence
@@ -22,6 +24,7 @@ from TTS_infer_pack.text_segmentation_method import (
     split_big_text,
     splits,
 )
+from TTS_infer_pack.word_timing import LanguagePiece
 
 
 def get_first(text: str) -> str:
@@ -55,6 +58,14 @@ def merge_short_text_in_array(texts: str, threshold: int) -> list:
 _BERT_CACHE_MAX_PHONES = 4096
 
 
+@dataclass(frozen=True)
+class SegmentFeatures:
+    phones: list[int]
+    bert_features: torch.Tensor
+    norm_text: str
+    pieces: list[LanguagePiece]
+
+
 class TextPreprocessor:
     def __init__(self, device: torch.device):
         self.device = device
@@ -65,22 +76,17 @@ class TextPreprocessor:
             device=device,
         )
 
-    def preprocess(self, text: str, lang: str, text_split_method: str, version: str = "v2") -> List[Dict]:
+    def preprocess(self, text: str, lang: str, text_split_method: str, version: str = "v2") -> List[SegmentFeatures]:
         logger.info("텍스트 분할")
         text = normalize_punctuation(text)
         texts = self.pre_seg_text(text, lang, text_split_method)
         result = []
         logger.info("텍스트 음소 변환")
         for text in tqdm(texts):
-            phones, bert_features, norm_text = self.segment_and_extract_feature_for_text(text, lang, version)
-            if phones is None or norm_text == "":
+            features = self.extract_features(text, lang, version)
+            if features.norm_text == "":
                 continue
-            res = {
-                "phones": phones,
-                "bert_features": bert_features,
-                "norm_text": norm_text,
-            }
-            result.append(res)
+            result.append(features)
         return result
 
     def pre_seg_text(self, text: str, lang: str, text_split_method: str):
@@ -118,12 +124,7 @@ class TextPreprocessor:
         logger.debug("실제 입력된 목표 텍스트(분절 후): {}", texts)
         return texts
 
-    def segment_and_extract_feature_for_text(
-        self, text: str, language: str, version: str = "v1"
-    ) -> Tuple[list, torch.Tensor, str]:
-        return self.get_phones_and_bert(text, language, version)
-
-    def get_phones_and_bert(self, text: str, language: str, version: str, final: bool = False):
+    def extract_features(self, text: str, language: str, version: str, final: bool = False) -> SegmentFeatures:
         text = re.sub(r' {2,}', ' ', text)
         textlist = []
         langlist = []
@@ -156,22 +157,22 @@ class TextPreprocessor:
 
         phones_list = []
         bert_list = []
-        norm_text_list = []
+        pieces: list[LanguagePiece] = []
         for i in range(len(textlist)):
             lang = langlist[i]
             phones, word2ph, norm_text = self.clean_text_inf(textlist[i], lang, version)
             bert = self.get_bert_inf(phones, word2ph, norm_text, lang)
             phones_list.append(phones)
-            norm_text_list.append(norm_text)
+            pieces.append(LanguagePiece(textlist[i], lang.replace("all_", ""), norm_text, len(phones), word2ph))
             bert_list.append(bert)
         bert = torch.cat(bert_list, dim=1)
         phones = sum(phones_list, [])
-        norm_text = "".join(norm_text_list)
+        norm_text = "".join(piece.norm_text for piece in pieces)
 
         if not final and len(phones) < 6:
-            return self.get_phones_and_bert("." + text, language, version, final=True)
+            return self.extract_features("." + text, language, version, final=True)
 
-        return phones, bert, norm_text
+        return SegmentFeatures(phones, bert, norm_text, pieces)
 
     def clean_text_inf(self, text: str, language: str, version: str = "v2"):
         language = language.replace("all_", "")

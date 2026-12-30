@@ -144,17 +144,78 @@
   #status.ok { color: var(--ok); }
   #status.busy { color: var(--warn); }
 
-  audio {
-    width: 100%;
-    margin-top: 8px;
+  .result { display: none; }
+  .result.ready { display: block; }
+
+  .player {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
   }
+
+  .player button { min-width: 72px; }
 
   .meta {
     color: var(--text-dim);
-    font-size: 12px;
-    margin-top: 4px;
+    font-size: 13px;
     font-variant-numeric: tabular-nums;
   }
+
+  .player a.download { margin-left: auto; }
+
+  #waveform {
+    display: block;
+    width: 100%;
+    height: 96px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  .words {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    max-height: 280px;
+    margin-top: 12px;
+    overflow-y: auto;
+    position: relative;
+  }
+
+  .words:empty { display: none; }
+
+  button.word {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 6px 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 15px;
+  }
+
+  button.word:hover:not(:disabled) {
+    background: var(--bg);
+    border-color: var(--accent);
+  }
+
+  button.word.current,
+  button.word.current:hover:not(:disabled) {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  button.word span {
+    color: var(--text-dim);
+    font-size: 11px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+
+  button.word.current span { color: #fff; }
 
   a.download {
     color: var(--accent);
@@ -204,13 +265,6 @@
         <option value="zh">zh</option>
         <option value="auto">auto</option>
       </select>
-      <label for="media">Format</label>
-      <select id="media">
-        <option value="mp3" selected>mp3</option>
-        <option value="wav">wav</option>
-        <option value="pcm">pcm</option>
-        <option value="aac">aac</option>
-      </select>
     </div>
 
     <div class="row">
@@ -232,18 +286,19 @@
 
     <div class="actions">
       <button id="synthesize" type="button">합성</button>
-      <button class="secondary" id="stop" type="button" disabled>정지</button>
     </div>
 
     <div id="status"></div>
   </div>
 
-  <div class="card">
-    <audio id="player" controls></audio>
-    <div class="meta">
-      <span id="meta-info"></span>
-      <a id="download" class="download" style="display:none; margin-left:12px;">다운로드</a>
+  <div class="card result" id="result">
+    <div class="player">
+      <button id="play" type="button">재생</button>
+      <span class="meta" id="meta-info"></span>
+      <a id="download" class="download">WAV 다운로드</a>
     </div>
+    <canvas id="waveform"></canvas>
+    <div class="words" id="words"></div>
   </div>
 
   <div class="footer">
@@ -256,7 +311,14 @@
 const $ = (id) => document.getElementById(id);
 const origin = window.location.origin;
 
-let currentBlobUrl = null;
+const WORDLESS_VERSIONS = ['v3', 'v4'];
+
+const versions = {};
+let audioContext = null;
+let clip = null;
+let playback = null;
+let position = 0;
+let downloadUrl = null;
 
 function setStatus(msg, kind) {
   const el = $('status');
@@ -288,6 +350,7 @@ async function loadVoices() {
       return;
     }
     for (const v of available) {
+      versions[v.name] = v.version;
       const text = `${v.name} (${v.version}, ${v.ref_lang})`;
       addOption(sel, v.name, text);
       addOption(styleSel, v.name, text);
@@ -329,6 +392,90 @@ async function followVoice() {
   await loadEmotions();
 }
 
+function context() {
+  if (!audioContext) audioContext = new AudioContext();
+  audioContext.resume();
+  return audioContext;
+}
+
+async function requestSpeech(body) {
+  const res = await fetch(`${origin}/v1/audio/speech`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const err = await res.json();
+      if (err.error) msg += ` — ${err.error.message}`;
+    } catch (_) {}
+    throw new Error(msg);
+  }
+  return res;
+}
+
+function decodeBase64(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function parseEvents(text) {
+  return text.split('\n\n').filter(block => block.startsWith('data: ')).map(block => JSON.parse(block.slice(6)));
+}
+
+function collectSpeech(events) {
+  const words = [];
+  const chunks = [];
+  let sampleRate = 0;
+  for (const event of events) {
+    if (event.error) throw new Error(event.error.message);
+    if (event.type === 'speech.audio.words') {
+      sampleRate = event.sample_rate;
+      words.push(...event.words);
+    } else if (event.type === 'speech.audio.delta') {
+      chunks.push(decodeBase64(event.audio));
+    }
+  }
+  const pcm = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    pcm.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return { words, pcm, sampleRate };
+}
+
+function wavBlob(pcm, sampleRate) {
+  const header = new DataView(new ArrayBuffer(44));
+  const tag = (at, text) => { for (let i = 0; i < text.length; i++) header.setUint8(at + i, text.charCodeAt(i)); };
+  tag(0, 'RIFF');
+  header.setUint32(4, 36 + pcm.length, true);
+  tag(8, 'WAVEfmt ');
+  header.setUint32(16, 16, true);
+  header.setUint16(20, 1, true);
+  header.setUint16(22, 1, true);
+  header.setUint32(24, sampleRate, true);
+  header.setUint32(28, sampleRate * 2, true);
+  header.setUint16(32, 2, true);
+  header.setUint16(34, 16, true);
+  tag(36, 'data');
+  header.setUint32(40, pcm.length, true);
+  return new Blob([header, pcm], { type: 'audio/wav' });
+}
+
+async function requestClip(body, version) {
+  if (WORDLESS_VERSIONS.includes(version)) {
+    const res = await requestSpeech({ ...body, response_format: 'wav' });
+    return { words: [], blob: await res.blob() };
+  }
+  const res = await requestSpeech({ ...body, response_format: 'pcm', stream_format: 'sse', word_timestamps: true });
+  const { words, pcm, sampleRate } = collectSpeech(parseEvents(await res.text()));
+  return { words, blob: wavBlob(pcm, sampleRate) };
+}
+
 async function synthesize() {
   const voice = $('voice').value;
   const text = $('text').value.trim();
@@ -344,52 +491,155 @@ async function synthesize() {
     emotion: $('emotion').value || 'default',
     speed: parseFloat($('speed').value),
     volume: parseFloat($('volume').value),
-    response_format: $('media').value,
   };
 
   $('synthesize').disabled = true;
   setStatus('합성 중...', 'busy');
   const t0 = performance.now();
+  const ctx = context();
 
   try {
-    const res = await fetch(`${origin}/v1/audio/speech`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
-      try {
-        const err = await res.json();
-        if (err.error) msg += ` — ${err.error.message}`;
-      } catch (_) {}
-      throw new Error(msg);
-    }
-
-    const blob = await res.blob();
+    const { words, blob } = await requestClip(body, versions[voice]);
+    const buffer = await ctx.decodeAudioData(await blob.arrayBuffer());
     const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
-
-    if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
-    currentBlobUrl = URL.createObjectURL(blob);
-
-    const player = $('player');
-    player.src = currentBlobUrl;
-    player.play().catch(() => {});
-
-    const sizeKb = (blob.size / 1024).toFixed(1);
-    $('meta-info').textContent = `${body.response_format} · ${sizeKb} KB · ${elapsed}s`;
-
-    const dl = $('download');
-    dl.href = currentBlobUrl;
-    dl.download = `tts_${voice}_${body.style_voice}_${Date.now()}.${body.response_format}`;
-    dl.style.display = '';
-
+    showClip({ words, buffer }, blob, `tts_${voice}_${body.style_voice}_${Date.now()}.wav`);
+    play(0);
     setStatus(`완료 (${elapsed}s)`, 'ok');
   } catch (e) {
     setStatus(`합성 실패: ${e.message}`, 'error');
   } finally {
     $('synthesize').disabled = false;
   }
+}
+
+function showClip(next, blob, filename) {
+  stop();
+  clip = next;
+  position = 0;
+
+  if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+  downloadUrl = URL.createObjectURL(blob);
+  $('download').href = downloadUrl;
+  $('download').download = filename;
+
+  $('words').replaceChildren(...clip.words.map((word) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'word';
+    const time = document.createElement('span');
+    time.textContent = `${word.start.toFixed(2)}-${word.end.toFixed(2)}`;
+    button.append(word.word, time);
+    button.addEventListener('click', () => play(word.start, word.end));
+    return button;
+  }));
+  $('result').classList.add('ready');
+  clip.peaks = null;
+  render();
+}
+
+function play(from, until = clip.buffer.duration) {
+  stop();
+  const ctx = context();
+  const source = ctx.createBufferSource();
+  source.buffer = clip.buffer;
+  source.connect(ctx.destination);
+  const startedAt = ctx.currentTime;
+  source.start(startedAt, from, until - from);
+  playback = { source, startedAt, from, until };
+  $('play').textContent = '정지';
+  requestAnimationFrame(tick);
+}
+
+function stop() {
+  if (!playback) return;
+  playback.source.stop();
+  playback = null;
+  $('play').textContent = '재생';
+}
+
+function tick() {
+  if (!playback) return;
+  const { startedAt, from, until } = playback;
+  const heard = audioContext.currentTime - startedAt - (audioContext.outputLatency || 0);
+  position = Math.min(from + Math.max(heard, 0), until);
+  if (position >= until) {
+    stop();
+    position = until >= clip.buffer.duration ? 0 : from;
+  }
+  render();
+  requestAnimationFrame(tick);
+}
+
+function measurePeaks(width) {
+  const samples = clip.buffer.getChannelData(0);
+  const peaks = new Float32Array(width);
+  let highest = 0;
+  for (let x = 0; x < width; x++) {
+    const end = Math.floor((x + 1) * samples.length / width);
+    for (let i = Math.floor(x * samples.length / width); i < end; i++) peaks[x] = Math.max(peaks[x], Math.abs(samples[i]));
+    highest = Math.max(highest, peaks[x]);
+  }
+  return peaks.map(peak => peak / (highest || 1));
+}
+
+function currentWord() {
+  return clip.words.findIndex(word => position >= word.start && position < word.end);
+}
+
+function drawWaveform(current) {
+  const canvas = $('waveform');
+  const ratio = window.devicePixelRatio || 1;
+  const width = Math.round(canvas.clientWidth * ratio);
+  const height = Math.round(canvas.clientHeight * ratio);
+  if (canvas.width !== width || canvas.height !== height || !clip.peaks) {
+    canvas.width = width;
+    canvas.height = height;
+    clip.peaks = measurePeaks(width);
+  }
+  const color = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const toX = seconds => seconds / clip.buffer.duration * width;
+  const g = canvas.getContext('2d');
+  g.clearRect(0, 0, width, height);
+  clip.words.forEach((word, i) => {
+    g.fillStyle = color('--accent');
+    g.globalAlpha = i === current ? 0.35 : 0.1;
+    g.fillRect(toX(word.start), 0, toX(word.end) - toX(word.start), height);
+    g.globalAlpha = 0.6;
+    g.fillRect(toX(word.start), 0, ratio, height);
+    g.fillRect(toX(word.end) - ratio, 0, ratio, height);
+  });
+  g.globalAlpha = 1;
+  g.fillStyle = color('--text');
+  clip.peaks.forEach((peak, x) => {
+    const half = Math.max(peak * height * 0.45, ratio / 2);
+    g.fillRect(x, height / 2 - half, 1, half * 2);
+  });
+  g.fillStyle = color('--danger');
+  g.fillRect(Math.min(toX(position), width - 2 * ratio), 0, 2 * ratio, height);
+}
+
+function markWord(current) {
+  const box = $('words');
+  const previous = box.querySelector('.current');
+  const button = box.children[current];
+  if (previous === (button || null)) return;
+  if (previous) previous.classList.remove('current');
+  if (!button) return;
+  button.classList.add('current');
+  if (button.offsetTop < box.scrollTop) {
+    box.scrollTop = button.offsetTop;
+  } else if (button.offsetTop + button.offsetHeight > box.scrollTop + box.clientHeight) {
+    box.scrollTop = button.offsetTop + button.offsetHeight - box.clientHeight;
+  }
+}
+
+function render() {
+  if (!clip) return;
+  const current = currentWord();
+  drawWaveform(current);
+  markWord(current);
+  const count = clip.words.length ? ` · ${clip.words.length} 단어` : '';
+  $('meta-info').textContent = `${position.toFixed(2)} / ${clip.buffer.duration.toFixed(2)} s${count}`;
 }
 
 function bindSlider(rangeId, valId) {
@@ -408,11 +658,12 @@ document.addEventListener('DOMContentLoaded', () => {
   $('style-voice').addEventListener('change', loadEmotions);
   $('reload').addEventListener('click', loadVoices);
   $('synthesize').addEventListener('click', synthesize);
-  $('stop').addEventListener('click', () => {
-    const p = $('player');
-    p.pause();
-    p.currentTime = 0;
+  $('play').addEventListener('click', () => { if (playback) stop(); else play(position); });
+  $('waveform').addEventListener('click', (e) => {
+    const box = $('waveform').getBoundingClientRect();
+    play(Math.min(Math.max((e.clientX - box.left) / box.width, 0), 0.999) * clip.buffer.duration);
   });
+  window.addEventListener('resize', render);
 
   $('text').addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -420,10 +671,6 @@ document.addEventListener('DOMContentLoaded', () => {
       synthesize();
     }
   });
-
-  $('player').addEventListener('play', () => { $('stop').disabled = false; });
-  $('player').addEventListener('pause', () => { $('stop').disabled = true; });
-  $('player').addEventListener('ended', () => { $('stop').disabled = true; });
 
   loadVoices();
 });

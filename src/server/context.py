@@ -8,7 +8,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-import numpy as np
 from loguru import logger
 
 from _setup_paths import setup_gpt_sovits_paths
@@ -18,6 +17,7 @@ from src.server.blocking import run_blocking
 from src.voices.workspace import remove_voice
 
 if TYPE_CHECKING:
+    from GPT_SoVITS.TTS_infer_pack.TTS import SynthesizedAudio
     from src.config.config import Config
 
 setup_gpt_sovits_paths()
@@ -283,18 +283,18 @@ class ServiceContext:
             self._tts_pipeline.init_vits_weights(sovits.path)
             self._loaded_sovits = sovits
 
-    def synthesize(self, selection: VoiceSelection, req: dict) -> Iterator[tuple[int, np.ndarray]]:
+    def synthesize(self, selection: VoiceSelection, req: dict) -> Iterator[SynthesizedAudio]:
         self.switch_voice(selection)
-        silence: tuple[int, np.ndarray] | None = None
+        silence: SynthesizedAudio | None = None
         try:
-            for sample_rate, audio in self._tts_pipeline.synthesize(req):
+            for audio in self._tts_pipeline.synthesize(req):
                 if silence is not None:
                     yield silence
                     silence = None
-                if audio.any():
-                    yield sample_rate, audio
+                if audio.samples.any():
+                    yield audio
                 else:
-                    silence = (sample_rate, audio)
+                    silence = audio
         except Exception as exc:
             self._drop_unrecovered_pipeline()
             raise SynthesisError(f"{selection} 합성에 실패했습니다") from exc
