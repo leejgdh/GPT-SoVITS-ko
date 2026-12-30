@@ -1,23 +1,8 @@
-"""tts-service Prometheus 메트릭 정의.
-
-Prometheus text exposition format 으로 ``/metrics`` 엔드포인트에 노출된다.
-수집 전용 — 라우터/컨텍스트가 호출해 카운트·관측만 수행한다.
-
-메트릭 이름 규칙: ``tts_service_<subsystem>_<name>_<unit>``
-
-라벨 카디널리티 주의:
-- ``voice`` 는 등록된 음성 프로필 수 (일반적으로 5~20개) 라 라벨로 안전.
-- ``path`` 는 라우트 템플릿 (``/voices/{name}/labels`` 등) 으로 통일.
-- text 내용이나 timestamp 같이 기수 큰 값은 라벨로 쓰지 않는다.
-"""
-
 from __future__ import annotations
 
 from prometheus_client import Counter, Gauge, Histogram
 
 _NS = "tts_service"
-
-# ── 공통: 프로세스/HTTP ────────────────────────────────────────────────────
 
 process_up = Gauge(
     f"{_NS}_up",
@@ -37,12 +22,10 @@ http_duration_seconds = Histogram(
     buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0),
 )
 
-# ── 특화: TTS 합성 ────────────────────────────────────────────────────────
-
 synthesis_duration_seconds = Histogram(
     f"{_NS}_synthesis_duration_seconds",
     "End-to-end /v1/audio/speech synthesis duration (voice switch + inference + encode).",
-    ["voice", "result"],   # result=ok|error
+    ["voice", "result"],
     buckets=(0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 40.0, 80.0),
 )
 
@@ -64,8 +47,6 @@ synthesis_bytes = Histogram(
         8 * 1024 * 1024,
     ),
 )
-
-# ── 특화: voice 전환 (VRAM 스왑 체감) ─────────────────────────────────────
 
 voice_switch_total = Counter(
     f"{_NS}_voice_switch_total",
@@ -91,12 +72,10 @@ __all__ = [
     "active_voice",
 ]
 
-# ── 특화: 학습 파이프라인 job ─────────────────────────────────────────────
-
 jobs_total = Counter(
     f"{_NS}_jobs_total",
     "Finished pipeline jobs by kind and final status.",
-    ["kind", "result"],   # result=succeeded|failed|canceled|interrupted
+    ["kind", "result"],
 )
 
 job_duration_seconds = Histogram(

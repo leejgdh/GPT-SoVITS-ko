@@ -26,6 +26,8 @@ from src.server.routers import all_routers
 from src.server.speech.errors import openai_error
 from src.voices.access import VoiceAccess
 
+_UNMATCHED_PATH = "unmatched"
+
 
 class _RequestIdMiddleware(BaseHTTPMiddleware):
     async def dispatch(
@@ -44,8 +46,7 @@ class _MetricsMiddleware(BaseHTTPMiddleware):
         self, request: Request,
         call_next: RequestResponseEndpoint,
     ) -> Response:
-        raw_path = request.url.path
-        if raw_path.startswith("/metrics"):
+        if request.url.path.startswith("/metrics"):
             return await call_next(request)
 
         t0 = time.monotonic()
@@ -58,11 +59,16 @@ class _MetricsMiddleware(BaseHTTPMiddleware):
             raise
         finally:
             elapsed = time.monotonic() - t0
-            route = request.scope.get("route")
-            path = getattr(route, "path", raw_path) if route is not None else raw_path
-            labels = {"method": request.method, "path": path, "result": result}
+            labels = {"method": request.method, "path": _metric_path(request), "result": result}
             http_requests_total.labels(**labels).inc()
             http_duration_seconds.labels(**labels).observe(elapsed)
+
+
+def _metric_path(request: Request) -> str:
+    route = request.scope.get("route")
+    if route is not None:
+        return route.path
+    return request.url.path if "endpoint" in request.scope else _UNMATCHED_PATH
 
 
 def create_app() -> FastAPI:
