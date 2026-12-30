@@ -246,7 +246,8 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 | `response_format` | string | - | `mp3`(기본) / `wav` / `aac` / `pcm` |
 | `speed` | float | - | 0.25 ~ 4.0, 기본 1.0 |
 | `stream_format` | string | - | `audio`(기본, 완성된 본문 한 번) / `sse` (`speech.audio.delta` · `speech.audio.done` 이벤트) |
-| `emotion` | string | - | 확장. 감정 프리셋 (기본: `default`) |
+| `emotion` | string | - | 확장. 말투를 가져올 voice 의 감정 프리셋 (기본: `default`) |
+| `style_voice` | string | - | 확장. 말투를 가져올 Voice Profile 이름 (기본: `voice` 와 같음). `voice` 와 `version` 이 같아야 하고 `v3` · `v4` 는 지원하지 않음 |
 | `text_lang` | string | - | 확장. `ko` / `ja` / `en` / `auto` (기본: `ko`) |
 | `seed` · `temperature` · `top_k` 등 | | - | 확장. 합성 파라미터 (Swagger 참조) |
 
@@ -256,7 +257,7 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 
 | 엔드포인트 | 설명 |
 |-----------|------|
-| `GET /voices` | Voice 목록 |
+| `GET /voices` | Voice 목록, 지금 올라가 있는 음색 voice · 말투 voice |
 | `GET /voices/{name}` | Voice 상세 |
 | `GET /voices/{name}/emotions` | 감정 매핑 |
 | `GET /voices/{name}/labels` | ASR 라벨 + 통계 |

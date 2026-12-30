@@ -82,6 +82,18 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 - BERT 이름이 기록되지 않은 가중치, 한국어가 아닌 글, `word2ph` 를 만들지 못한 글은 0 으로 채운 특징을 씀
 - SoVITS 학습은 BERT 를 쓰지 않음
 
+## 말투 · 음색 선택
+
+합성 요청의 `voice` 는 음색을, `style_voice` 는 말투를 정함. `style_voice` 가 없으면 `voice` 와 같음.
+
+| 가져오는 곳 | 쓰는 것 | 정해지는 것 |
+|---|---|---|
+| `style_voice` | GPT 가중치, BERT, `emotion` 에 맞는 참조 음성 · 전사 | 길이, 쉬는 자리, 억양 |
+| `voice` | SoVITS 가중치, 같은 이름의 감정 또는 `default` 참조 음성 | 음색, 음량, 음높이 |
+
+- `src/server/context.py` 가 두 선택을 비교해 바뀐 쪽의 가중치만 다시 올림
+- 두 voice 의 `version` 이 같아야 하고, 참조 음성의 전사와 음색을 한 묶음으로 쓰는 `v3` · `v4` 는 지원하지 않음
+
 ## 외부 연동
 
 | 대상 | 용도 |

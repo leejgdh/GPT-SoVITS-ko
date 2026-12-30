@@ -35,12 +35,6 @@
 
   h1 {
     font-size: 20px;
-    margin-bottom: 4px;
-  }
-
-  .subtitle {
-    color: var(--text-dim);
-    font-size: 13px;
     margin-bottom: 20px;
   }
 
@@ -186,15 +180,19 @@
 <body>
 <div class="container">
   <h1>TTS Demo</h1>
-  <div class="subtitle">텍스트를 입력하고 voice / emotion 을 선택해 합성한다.</div>
 
   <div class="card">
     <div class="row">
       <label for="voice">Voice</label>
       <select id="voice"></select>
+      <label for="style-voice">Style Voice</label>
+      <select id="style-voice"></select>
+      <button class="secondary" id="reload" type="button">↻</button>
+    </div>
+
+    <div class="row">
       <label for="emotion">Emotion</label>
       <select id="emotion"></select>
-      <button class="secondary" id="reload" type="button">↻</button>
     </div>
 
     <div class="row">
@@ -266,6 +264,13 @@ function setStatus(msg, kind) {
   el.className = kind || '';
 }
 
+function addOption(select, value, text) {
+  const opt = document.createElement('option');
+  opt.value = value;
+  opt.textContent = text;
+  select.appendChild(opt);
+}
+
 async function loadVoices() {
   setStatus('voice 목록 로딩...', 'busy');
   try {
@@ -273,25 +278,24 @@ async function loadVoices() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const sel = $('voice');
+    const styleSel = $('style-voice');
     sel.innerHTML = '';
+    styleSel.innerHTML = '';
     const available = (data.voices || []).filter(v => v.available);
     if (available.length === 0) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = '(사용 가능한 voice 없음)';
-      sel.appendChild(opt);
+      addOption(sel, '', '(사용 가능한 voice 없음)');
       setStatus('학습 완료된 voice 가 없습니다.', 'error');
       return;
     }
     for (const v of available) {
-      const opt = document.createElement('option');
-      opt.value = v.name;
-      opt.textContent = `${v.name} (${v.version}, ${v.ref_lang})`;
-      sel.appendChild(opt);
+      const text = `${v.name} (${v.version}, ${v.ref_lang})`;
+      addOption(sel, v.name, text);
+      addOption(styleSel, v.name, text);
     }
     if (data.current_voice && available.some(v => v.name === data.current_voice)) {
       sel.value = data.current_voice;
     }
+    styleSel.value = available.some(v => v.name === data.current_style_voice) ? data.current_style_voice : sel.value;
     await loadEmotions();
     setStatus('', '');
   } catch (e) {
@@ -300,32 +304,29 @@ async function loadVoices() {
 }
 
 async function loadEmotions() {
-  const voice = $('voice').value;
+  const styleVoice = $('style-voice').value;
   const sel = $('emotion');
   sel.innerHTML = '';
-  if (!voice) return;
+  if (!styleVoice) return;
   try {
-    const res = await fetch(`${origin}/voices/${encodeURIComponent(voice)}/emotions`);
+    const res = await fetch(`${origin}/voices/${encodeURIComponent(styleVoice)}/emotions`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const names = Object.keys(data.emotions || {});
     if (names.length === 0) {
-      const opt = document.createElement('option');
-      opt.value = 'default';
-      opt.textContent = 'default';
-      sel.appendChild(opt);
+      addOption(sel, 'default', 'default');
       return;
     }
-    for (const n of names) {
-      const opt = document.createElement('option');
-      opt.value = n;
-      opt.textContent = n;
-      sel.appendChild(opt);
-    }
+    for (const n of names) addOption(sel, n, n);
     if (names.includes('default')) sel.value = 'default';
   } catch (e) {
     setStatus(`emotion 로드 실패: ${e.message}`, 'error');
   }
+}
+
+async function followVoice() {
+  $('style-voice').value = $('voice').value;
+  await loadEmotions();
 }
 
 async function synthesize() {
@@ -337,6 +338,7 @@ async function synthesize() {
   const body = {
     model: 'gpt-sovits',
     voice,
+    style_voice: $('style-voice').value,
     input: text,
     text_lang: $('lang').value,
     emotion: $('emotion').value || 'default',
@@ -360,7 +362,7 @@ async function synthesize() {
       try {
         const err = await res.json();
         if (err.error) msg += ` — ${err.error.message}`;
-      } catch (_) { /* binary 응답이면 무시 */ }
+      } catch (_) {}
       throw new Error(msg);
     }
 
@@ -372,14 +374,14 @@ async function synthesize() {
 
     const player = $('player');
     player.src = currentBlobUrl;
-    player.play().catch(() => { /* autoplay 차단 무시 */ });
+    player.play().catch(() => {});
 
     const sizeKb = (blob.size / 1024).toFixed(1);
     $('meta-info').textContent = `${body.response_format} · ${sizeKb} KB · ${elapsed}s`;
 
     const dl = $('download');
     dl.href = currentBlobUrl;
-    dl.download = `tts_${voice}_${Date.now()}.${body.response_format}`;
+    dl.download = `tts_${voice}_${body.style_voice}_${Date.now()}.${body.response_format}`;
     dl.style.display = '';
 
     setStatus(`완료 (${elapsed}s)`, 'ok');
@@ -402,7 +404,8 @@ document.addEventListener('DOMContentLoaded', () => {
   bindSlider('speed', 'speed-val');
   bindSlider('volume', 'volume-val');
 
-  $('voice').addEventListener('change', loadEmotions);
+  $('voice').addEventListener('change', followVoice);
+  $('style-voice').addEventListener('change', loadEmotions);
   $('reload').addEventListener('click', loadVoices);
   $('synthesize').addEventListener('click', synthesize);
   $('stop').addEventListener('click', () => {

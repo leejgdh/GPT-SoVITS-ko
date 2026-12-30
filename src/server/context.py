@@ -5,6 +5,7 @@ import gc
 import os
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -22,14 +23,23 @@ if TYPE_CHECKING:
 setup_gpt_sovits_paths()
 
 
-def _weights_stamp(profile: VoiceProfile) -> tuple[tuple[str, float], ...]:
-    stamp = []
-    for path in (profile.gpt_weights, profile.sovits_weights):
+@dataclass(frozen=True)
+class VoiceSelection:
+    voice: str
+    style_voice: str
+
+
+@dataclass(frozen=True)
+class _WeightStamp:
+    path: str
+    modified_at: float
+
+    @classmethod
+    def of(cls, path: str) -> _WeightStamp:
         try:
-            stamp.append((path, os.path.getmtime(path) if path else 0.0))
+            return cls(path, os.path.getmtime(path) if path else 0.0)
         except OSError:
-            stamp.append((path, 0.0))
-    return tuple(stamp)
+            return cls(path, 0.0)
 
 
 class ServiceContext:
@@ -38,8 +48,9 @@ class ServiceContext:
         self._tts_pipeline = None
         self._tts_config = None
         self._voices: dict[str, VoiceProfile] = {}
-        self._current_voice: str | None = None
-        self._loaded_stamp: tuple[tuple[str, float], ...] = ()
+        self._selection: VoiceSelection | None = None
+        self._loaded_gpt: _WeightStamp | None = None
+        self._loaded_sovits: _WeightStamp | None = None
         self._synthesis_suspended = False
         self._lock = asyncio.Lock()
         self._last_used = time.monotonic()
@@ -54,7 +65,7 @@ class ServiceContext:
         if config.default_voice and ctx._tts_config is not None:
             profile = ctx._voices.get(config.default_voice)
             if profile and profile.available:
-                ctx.switch_voice(config.default_voice)
+                ctx.switch_voice(VoiceSelection(config.default_voice, config.default_voice))
             elif profile and not profile.available:
                 logger.info("기본 voice '{}' 학습 미완료 (available: false)", config.default_voice)
             else:
@@ -89,11 +100,11 @@ class ServiceContext:
             self._tts_config.device, self._tts_config.is_half, self._tts_config.version,
         )
 
-    def _load_pipeline(self, profile: VoiceProfile) -> None:
+    def _load_pipeline(self, gpt_weights: str, sovits_weights: str) -> None:
         from GPT_SoVITS.TTS_infer_pack.TTS import TTS
 
-        self._tts_config.t2s_weights_path = profile.gpt_weights
-        self._tts_config.vits_weights_path = profile.sovits_weights
+        self._tts_config.t2s_weights_path = gpt_weights
+        self._tts_config.vits_weights_path = sovits_weights
         self._tts_pipeline = TTS(self._tts_config)
         logger.info("TTS 파이프라인 로드 완료")
 
@@ -111,17 +122,25 @@ class ServiceContext:
         if self._tts_pipeline is None:
             return
         self._tts_pipeline = None
-        self._forget_current_voice()
+        self._loaded_gpt = None
+        self._loaded_sovits = None
+        self._forget_selection()
         self._free_device_memory()
         logger.info("TTS 모델 unload 완료")
 
-    def _forget_current_voice(self) -> None:
+    def _forget_selection(self) -> None:
         from src.metrics import active_voice
 
-        if self._current_voice:
-            active_voice.labels(voice=self._current_voice).set(0)
-        self._current_voice = None
-        self._loaded_stamp = ()
+        if self._selection is not None:
+            active_voice.labels(voice=self._selection.voice).set(0)
+        self._selection = None
+
+    def _is_loaded(self, voice: VoiceProfile, style: VoiceProfile) -> bool:
+        return (
+            self._tts_pipeline is not None
+            and _WeightStamp.of(style.gpt_weights) == self._loaded_gpt
+            and _WeightStamp.of(voice.sovits_weights) == self._loaded_sovits
+        )
 
     async def reload_voices(self) -> int:
         async with self._lock:
@@ -134,9 +153,11 @@ class ServiceContext:
 
     def _rescan_voices(self) -> int:
         fresh = scan_voices(self.config.voices_dir)
-        current = self._current_voice
-        if current and (current not in fresh or _weights_stamp(fresh[current]) != self._loaded_stamp):
-            self._forget_current_voice()
+        current = self._selection
+        if current is not None:
+            voice, style = fresh.get(current.voice), fresh.get(current.style_voice)
+            if voice is None or style is None or not self._is_loaded(voice, style):
+                self._forget_selection()
         self._voices = fresh
         return len(fresh)
 
@@ -181,19 +202,19 @@ class ServiceContext:
         return self._voices
 
     @property
-    def current_voice(self) -> str | None:
-        return self._current_voice
+    def current_selection(self) -> VoiceSelection | None:
+        return self._selection
 
     @property
     def lock(self) -> asyncio.Lock:
         return self._lock
 
     def warmup(self) -> None:
-        if self._tts_pipeline is None or self._current_voice is None:
+        if self._tts_pipeline is None or self._selection is None:
             logger.warning("워밍업 스킵: 로드된 voice 없음")
             return
 
-        profile = self._voices[self._current_voice]
+        profile = self._voices[self._selection.style_voice]
         emo = profile.get_emotion("default")
         warmup_text = {"ko": "안녕", "ja": "テスト", "en": "hello"}
 
@@ -209,55 +230,61 @@ class ServiceContext:
         }
 
         try:
-            for _ in self.synthesize(self._current_voice, req):
+            for _ in self.synthesize(self._selection, req):
                 pass
             logger.info("CUDA 워밍업 완료")
         except Exception as e:
             logger.warning("CUDA 워밍업 실패: {}", e)
 
-    def switch_voice(self, name: str) -> None:
+    def switch_voice(self, selection: VoiceSelection) -> None:
         from src.metrics import active_voice, voice_switch_total
 
         if self._synthesis_suspended:
             raise SynthesisSuspendedError("학습 작업이 GPU 를 쓰고 있어 합성할 수 없습니다")
         self._last_used = time.monotonic()
 
-        profile = self.get_voice_profile(name)
-        if profile is None:
-            raise VoiceNotFoundError(f"voice '{name}' 이(가) 등록되어 있지 않습니다")
-
-        loaded = self._tts_pipeline is not None and name == self._current_voice
-        if loaded and _weights_stamp(profile) == self._loaded_stamp:
-            logger.debug("이미 '{}' voice가 로드되어 있습니다", name)
+        voice = self._require_profile(selection.voice)
+        style = self._require_profile(selection.style_voice)
+        if selection == self._selection and self._is_loaded(voice, style):
+            logger.debug("이미 로드되어 있습니다: {}", selection)
             return
 
-        logger.info(
-            "voice 전환: {} → {} (version={})",
-            self._current_voice, name, profile.version,
-        )
-        self._forget_current_voice()
+        logger.info("voice 전환: {} → {} (version={})", self._selection, selection, voice.version)
+        self._forget_selection()
         try:
-            self._load_weights(profile)
+            self._load_weights(_WeightStamp.of(style.gpt_weights), _WeightStamp.of(voice.sovits_weights))
         except Exception as exc:
-            raise VoiceLoadError(f"voice '{name}' 의 가중치를 올리지 못했습니다") from exc
+            raise VoiceLoadError(f"{selection} 의 가중치를 올리지 못했습니다") from exc
         finally:
             self._free_device_memory()
 
-        active_voice.labels(voice=name).set(1)
-        voice_switch_total.labels(voice=name).inc()
-        self._current_voice = name
-        self._loaded_stamp = _weights_stamp(profile)
-        logger.info("voice '{}' 로드 완료", name)
+        active_voice.labels(voice=selection.voice).set(1)
+        voice_switch_total.labels(voice=selection.voice).inc()
+        self._selection = selection
+        logger.info("voice 로드 완료: {}", selection)
 
-    def _load_weights(self, profile: VoiceProfile) -> None:
+    def _require_profile(self, name: str) -> VoiceProfile:
+        profile = self.get_voice_profile(name)
+        if profile is None:
+            raise VoiceNotFoundError(f"voice '{name}' 이(가) 등록되어 있지 않습니다")
+        return profile
+
+    def _load_weights(self, gpt: _WeightStamp, sovits: _WeightStamp) -> None:
         if self._tts_pipeline is None:
-            self._load_pipeline(profile)
+            self._load_pipeline(gpt.path, sovits.path)
+            self._loaded_gpt, self._loaded_sovits = gpt, sovits
             return
-        self._tts_pipeline.init_t2s_weights(profile.gpt_weights)
-        self._tts_pipeline.init_vits_weights(profile.sovits_weights)
+        if gpt != self._loaded_gpt:
+            self._loaded_gpt = None
+            self._tts_pipeline.init_t2s_weights(gpt.path)
+            self._loaded_gpt = gpt
+        if sovits != self._loaded_sovits:
+            self._loaded_sovits = None
+            self._tts_pipeline.init_vits_weights(sovits.path)
+            self._loaded_sovits = sovits
 
-    def synthesize(self, name: str, req: dict) -> Iterator[tuple[int, np.ndarray]]:
-        self.switch_voice(name)
+    def synthesize(self, selection: VoiceSelection, req: dict) -> Iterator[tuple[int, np.ndarray]]:
+        self.switch_voice(selection)
         silence: tuple[int, np.ndarray] | None = None
         try:
             for sample_rate, audio in self._tts_pipeline.synthesize(req):
@@ -270,7 +297,7 @@ class ServiceContext:
                     silence = (sample_rate, audio)
         except Exception as exc:
             self._drop_unrecovered_pipeline()
-            raise SynthesisError(f"voice '{name}' 합성에 실패했습니다") from exc
+            raise SynthesisError(f"{selection} 합성에 실패했습니다") from exc
         if silence is not None:
             yield silence
 

@@ -1,7 +1,3 @@
-"""GPT-SoVITS TTS 추론 오케스트레이터.
-
-v1/v2 합성은 직접 처리하고, v3/v4 vocoder 합성은 vocoder_v3v4 모듈에 위임한다.
-"""
 import gc
 import math
 import os
@@ -95,11 +91,11 @@ class TTS:
             self.configs: TTS_Config = TTS_Config(configs)
 
         self.t2s_model: Text2SemanticLightningModule = None
-        self.vits_model = None  # SynthesizerTrn 또는 SynthesizerTrnV3
+        self.vits_model = None
         self.hubert_model: CNHubert = None
-        self.vocoder = None  # v3/v4 전용
-        self.sr_model = None  # AP_BWE (super resolution)
-        self.sv_model = None  # SV (v2Pro 전용)
+        self.vocoder = None
+        self.sr_model = None
+        self.sv_model = None
         self.sr_model_not_exist: bool = False
         self.is_v2pro: bool = False
 
@@ -115,6 +111,7 @@ class TTS:
 
         self.prompt_cache: dict = {
             "ref_audio_path": None,
+            "timbre_ref_audio_path": None,
             "prompt_semantic": None,
             "refer_spec": [],
             "prompt_text": None,
@@ -181,7 +178,6 @@ class TTS:
         self.configs.update_version(model_version)
 
         if model_version not in v3v4set:
-            # v1/v2/v2Pro — SynthesizerTrn 직접 로딩
             vits_model = SynthesizerTrn(
                 self.configs.filter_length // 2 + 1,
                 self.configs.segment_size // self.configs.hop_length,
@@ -200,7 +196,6 @@ class TTS:
             if self.configs.is_half and str(self.configs.device) != "cpu":
                 self.vits_model = self.vits_model.half()
         else:
-            # v3/v4 — vocoder_v3v4 모듈에 위임
             from TTS_infer_pack import vocoder_v3v4
 
             vits_model = vocoder_v3v4.load_v3v4_vits(
@@ -306,13 +301,18 @@ class TTS:
         if self.sr_model is not None:
             self.sr_model = self.sr_model.to(device)
 
-    def set_ref_audio(self, ref_audio_path: str):
+    def _set_style_ref(self, ref_audio_path: str):
+        if ref_audio_path == self.prompt_cache["ref_audio_path"]:
+            return
         self._set_prompt_semantic(ref_audio_path)
-        self._set_ref_spec(ref_audio_path)
-        self._set_ref_audio_path(ref_audio_path)
-
-    def _set_ref_audio_path(self, ref_audio_path):
         self.prompt_cache["ref_audio_path"] = ref_audio_path
+
+    def _set_timbre_ref(self, ref_audio_path: str):
+        lacks_speaker_audio = self.is_v2pro and self.prompt_cache["refer_spec"] and self.prompt_cache["refer_spec"][0][1] is None
+        if ref_audio_path == self.prompt_cache["timbre_ref_audio_path"] and not lacks_speaker_audio:
+            return
+        self._set_ref_spec(ref_audio_path)
+        self.prompt_cache["timbre_ref_audio_path"] = ref_audio_path
 
     def _set_ref_spec(self, ref_audio_path):
         spec_audio = self._get_ref_spec(ref_audio_path)
@@ -513,17 +513,11 @@ class TTS:
 
     @torch.no_grad()
     def synthesize(self, inputs: dict):
-        """Text to speech inference.
-
-        Args:
-            inputs: 합성 파라미터 딕셔너리.
-        Yields:
-            Tuple[int, np.ndarray]: (sampling_rate, audio_data)
-        """
         self.stop_flag = False
         text: str = inputs.get("text", "")
         text_lang: str = inputs.get("text_lang", "")
         ref_audio_path: str = inputs.get("ref_audio_path", "")
+        timbre_ref_audio_path: str = inputs.get("timbre_ref_audio_path") or ref_audio_path
         aux_ref_audio_paths: list = inputs.get("aux_ref_audio_paths", [])
         prompt_text: str = inputs.get("prompt_text", "")
         prompt_lang: str = inputs.get("prompt_lang", "")
@@ -606,18 +600,16 @@ class TTS:
             (self.prompt_cache["prompt_semantic"] is None) or (self.prompt_cache["refer_spec"] in [None, []])
         ):
             raise ValueError(
-                "ref_audio_path cannot be empty, when the reference audio is not set using set_ref_audio()"
+                "ref_audio_path cannot be empty, when no reference audio has been used yet"
             )
 
-        ###### setting reference audio and prompt text preprocessing ########
         t0 = time.perf_counter()
-        if (ref_audio_path is not None) and (
-            ref_audio_path != self.prompt_cache["ref_audio_path"]
-            or (self.is_v2pro and self.prompt_cache["refer_spec"][0][1] is None)
-        ):
-            if not os.path.exists(ref_audio_path):
-                raise ValueError(f"{ref_audio_path} not exists")
-            self.set_ref_audio(ref_audio_path)
+        if ref_audio_path not in [None, ""]:
+            for path in (ref_audio_path, timbre_ref_audio_path):
+                if not os.path.exists(path):
+                    raise ValueError(f"{path} not exists")
+            self._set_style_ref(ref_audio_path)
+            self._set_timbre_ref(timbre_ref_audio_path)
 
         aux_ref_audio_paths = aux_ref_audio_paths if aux_ref_audio_paths is not None else []
         paths = set(aux_ref_audio_paths) & set(self.prompt_cache["aux_ref_audio_paths"])
@@ -647,7 +639,6 @@ class TTS:
                 self.prompt_cache["bert_features"] = bert_features
                 self.prompt_cache["norm_text"] = norm_text
 
-        ###### text preprocessing ########
         t1 = time.perf_counter()
         data: list = None
         if not (return_fragment or streaming_mode):
@@ -764,7 +755,6 @@ class TTS:
 
                     logger.info("오디오 생성")
                     if not self.configs.use_vocoder:
-                        # v1/v2/v2Pro 합성
                         if speed_factor == 1.0:
                             logger.info("병렬 오디오 생성 중")
                             pred_semantic_list = [item[-idx:] for item, idx in zip(pred_semantic_list, idx_list)]
@@ -799,7 +789,6 @@ class TTS:
                                     ).detach()[0, 0, :]
                                 batch_audio_fragment.append(audio_fragment)
                     else:
-                        # v3/v4 vocoder 합성 — vocoder_v3v4 모듈에 위임
                         from TTS_infer_pack import vocoder_v3v4
 
                         if parallel_infer:
@@ -828,7 +817,6 @@ class TTS:
                                 batch_audio_fragment.append(audio_fragment)
 
                 else:
-                    # streaming mode (v1/v2 전용)
                     semantic_token_generator = self.t2s_model.model.infer_panel(
                         all_phoneme_ids[0].unsqueeze(0),
                         all_phoneme_lens,
