@@ -1,26 +1,15 @@
-"""Voice Checker: 오디오 품질 이진 분류 도구.
-
-서브커맨드:
-  import   — 오디오 파일을 data/에 복사하고 labels.json에 등록
-  serve    — 라벨링 UI 서버 실행
-  train    — labels.json 기반 CNN 모델 학습
-  predict  — 학습된 모델로 오디오 품질 예측
-"""
 from __future__ import annotations
 
 import argparse
-import json
 import logging as _logging
 import os
 import shutil
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
 from loguru import logger
 
-# ---------------------------------------------------------------------------
-# 공통: 로거 설정
-# ---------------------------------------------------------------------------
 
 _CONSOLE_FMT = (
     "{time:YYYY-MM-DD HH:mm:ss,SSS} [{extra[request_id]}] "
@@ -32,17 +21,27 @@ _FILE_FMT = (
 )
 
 _PROJECT_ROOT = Path(__file__).resolve().parent
-# voice-checker/ → tools/ → gpt-sovits/
 _GPT_SOVITS_ROOT = _PROJECT_ROOT.parent.parent
 
-# 루트 src/ import를 위해 GPT-SoVITS 루트를 sys.path에 추가
 if str(_GPT_SOVITS_ROOT) not in sys.path:
     sys.path.insert(0, str(_GPT_SOVITS_ROOT))
-_VOICES_DIR = _GPT_SOVITS_ROOT / "data" / "voice"
-_MODELS_DIR = _GPT_SOVITS_ROOT / "data" / "voice-checker" / "models"
+load_dotenv(_GPT_SOVITS_ROOT / ".env", override=True)
+
+from src.config.config import VoiceCheckerConfig, load_config
+from src.exceptions import ConfigError
+from src.voices.quality_labels import (
+    BAD,
+    GOOD,
+    UNLABELED,
+    count_labels,
+    list_audio,
+    quality_labels_path,
+    read_quality_labels,
+    vocal_dir_of,
+    write_quality_labels,
+)
+
 _LOG_DIR = _GPT_SOVITS_ROOT / "logs"
-_QUALITY_LABELS = "quality_labels.json"
-_AUDIO_EXTS = {".wav", ".flac", ".mp3", ".ogg", ".m4a"}
 
 
 def _setup_logger(
@@ -94,119 +93,74 @@ def _setup_logger(
     )
 
 
-# ---------------------------------------------------------------------------
-# labels.json 유틸
-# ---------------------------------------------------------------------------
-
-
-def _load_labels() -> list[dict]:
-    """labels.json을 로드한다. 파일이 없으면 빈 리스트를 반환한다."""
-    if not _LABELS_FILE.exists():
-        return []
-    with open(_LABELS_FILE, encoding="utf-8") as f:
-        data = json.load(f)
-    return data.get("files", [])
-
-
-def _save_labels(files: list[dict]) -> None:
-    """labels.json을 저장한다."""
-    _DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with open(_LABELS_FILE, "w", encoding="utf-8") as f:
-        json.dump({"files": files}, f, ensure_ascii=False, indent=2)
-
-
-# ---------------------------------------------------------------------------
-# import 커맨드
-# ---------------------------------------------------------------------------
+def _find_audio(path: Path) -> list[Path]:
+    if path.is_file():
+        return [path]
+    if path.is_dir():
+        return list_audio(path)
+    logger.error("입력 경로가 유효하지 않습니다: {}", path)
+    sys.exit(1)
 
 
 def _cmd_import(args: argparse.Namespace) -> None:
-    """오디오 파일을 data/에 복사하고 labels.json에 등록한다."""
     _setup_logger("voice_checker", level="INFO")
 
-    inp = Path(args.input)
-    if inp.is_file():
-        audio_files = [inp]
-    elif inp.is_dir():
-        audio_files = sorted(
-            p for p in inp.iterdir()
-            if p.is_file() and p.suffix.lower() in _AUDIO_EXTS
-        )
-    else:
-        logger.error("입력 경로가 유효하지 않습니다: {}", inp)
+    voice_dir = Path(args.voice_dir)
+    if not voice_dir.is_dir():
+        logger.error("voice 폴더가 없습니다: {}", voice_dir)
         sys.exit(1)
-
+    audio_files = _find_audio(Path(args.input))
     if not audio_files:
-        logger.warning("오디오 파일이 없습니다: {}", inp)
+        logger.warning("오디오 파일이 없습니다: {}", args.input)
         return
 
-    _DATA_DIR.mkdir(parents=True, exist_ok=True)
-    labels = _load_labels()
-    existing_names = {entry["name"] for entry in labels}
+    vocal_dir = vocal_dir_of(voice_dir)
+    vocal_dir.mkdir(parents=True, exist_ok=True)
+    labels_path = quality_labels_path(voice_dir)
+    labels = read_quality_labels(labels_path)
 
     copied = 0
-    skipped = 0
     for src in audio_files:
-        name = src.name
-        if name in existing_names:
-            skipped += 1
+        dst = vocal_dir / src.name
+        if dst.exists():
             continue
-        dst = _DATA_DIR / name
         shutil.copy2(src, dst)
-        labels.append({"name": name, "label": "unlabeled"})
-        existing_names.add(name)
+        labels[src.name] = UNLABELED
         copied += 1
+    write_quality_labels(labels_path, labels)
 
-    _save_labels(labels)
-
-    counts = {"good": 0, "bad": 0, "unlabeled": 0}
-    for entry in labels:
-        lbl = entry.get("label", "unlabeled")
-        counts[lbl] = counts.get(lbl, 0) + 1
-
+    counts = count_labels([labels.get(path.name, UNLABELED) for path in list_audio(vocal_dir)])
     logger.info(
         "import 완료: 복사 {} / 스킵 {} / 전체 {} (good {} / bad {} / unlabeled {})",
-        copied, skipped, len(labels),
-        counts["good"], counts["bad"], counts["unlabeled"],
+        copied, len(audio_files) - copied, sum(counts.values()), counts[GOOD], counts[BAD], counts[UNLABELED],
     )
 
 
-# ---------------------------------------------------------------------------
-# serve 커맨드
-# ---------------------------------------------------------------------------
-
-
 def _cmd_serve(args: argparse.Namespace) -> None:
-    """라벨링 UI는 메인 서버에 통합되었습니다."""
     _setup_logger("voice_checker", level="INFO")
     logger.warning(
         "serve 커맨드는 메인 서버에 통합되었습니다.\n"
         "  → 프로젝트 루트에서 'python main.py serve' 실행 후\n"
-        "  → http://localhost:9880/voice-checker/labeling 접속",
+        "  → http://localhost:8000/voice-checker/labeling 접속",
     )
 
 
-# ---------------------------------------------------------------------------
-# train 커맨드
-# ---------------------------------------------------------------------------
-
-
-def _load_vc_config(config_path: Path):
-    """루트 config.yaml에서 voice_checker 설정을 로드한다."""
-    from src.config.config import VoiceCheckerConfig, load_config as load_root_config
-
-    if not config_path.exists():
-        return VoiceCheckerConfig()
-
-    root_config = load_root_config(config_path)
-    return root_config.voice_checker or VoiceCheckerConfig()
+def _load_vc_config(path: str) -> VoiceCheckerConfig:
+    try:
+        config = load_config(Path(path)).voice_checker
+    except ConfigError as exc:
+        logger.error("설정 로드 실패: {}", exc)
+        sys.exit(1)
+    if config is None:
+        logger.error("설정에 voice_checker 섹션이 없습니다: {}", path)
+        sys.exit(1)
+    return config
 
 
 def _cmd_train(args: argparse.Namespace) -> None:
-    """quality_labels.json 기반으로 CNN 모델을 학습한다."""
     from vc.trainer import run_training
 
-    config = _load_vc_config(Path(args.config))
+    config = _load_vc_config(args.config)
 
     _setup_logger(
         "voice_checker",
@@ -214,52 +168,35 @@ def _cmd_train(args: argparse.Namespace) -> None:
         log_dir=_LOG_DIR,
     )
 
-    voice_dir = Path(args.voice_dir)
-    data_dir = voice_dir / "step1" / "03_vocal"
-    labels_file = voice_dir / _QUALITY_LABELS
+    data_dir = vocal_dir_of(args.voice_dir)
+    labels_file = quality_labels_path(args.voice_dir)
+    for path in (data_dir, labels_file):
+        if not path.exists():
+            logger.error("학습에 필요한 자료가 없습니다: {}", path)
+            sys.exit(1)
 
-    if not data_dir.is_dir():
-        logger.error("오디오 디렉토리가 없습니다: {}", data_dir)
-        sys.exit(1)
-
-    run_training(config, data_dir, labels_file, _MODELS_DIR)
-
-
-# ---------------------------------------------------------------------------
-# predict 커맨드
-# ---------------------------------------------------------------------------
+    run_training(config, data_dir, labels_file, Path(config.inference.model_path))
 
 
 def _cmd_predict(args: argparse.Namespace) -> None:
-    """학습된 모델로 오디오 품질을 예측한다."""
     from vc.predictor import VoiceQualityPredictor
 
-    config = _load_vc_config(Path(args.config))
+    config = _load_vc_config(args.config)
 
     _setup_logger(
         "voice_checker",
         level="DEBUG" if args.verbose else "INFO",
     )
 
-    model_path = args.model or str(_MODELS_DIR / config.inference.model_path)
+    model_path = args.model or config.inference.model_path
     if not os.path.exists(model_path):
         logger.error("모델 파일을 찾을 수 없습니다: {}", model_path)
         sys.exit(1)
 
     predictor = VoiceQualityPredictor(model_path, config)
-    threshold = args.threshold or config.inference.threshold
+    threshold = config.inference.threshold if args.threshold is None else args.threshold
 
-    inp = Path(args.input)
-    if inp.is_file():
-        targets = [inp]
-    elif inp.is_dir():
-        targets = sorted(
-            p for p in inp.iterdir()
-            if p.is_file() and p.suffix.lower() in _AUDIO_EXTS
-        )
-    else:
-        logger.error("입력 경로가 유효하지 않습니다: {}", inp)
-        sys.exit(1)
+    targets = _find_audio(Path(args.input))
 
     good_count = 0
     bad_count = 0
@@ -276,11 +213,6 @@ def _cmd_predict(args: argparse.Namespace) -> None:
         logger.info("결과: good {} / bad {} / 전체 {}", good_count, bad_count, len(targets))
 
 
-# ---------------------------------------------------------------------------
-# 메인 파서
-# ---------------------------------------------------------------------------
-
-
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Voice Checker — 오디오 품질 이진 분류 도구",
@@ -288,24 +220,21 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command")
 
-    # --- import ---
-    sp_import = sub.add_parser("import", help="오디오 파일을 data/에 수집")
+    sp_import = sub.add_parser("import", help="오디오 파일을 voice 의 step1/03_vocal 에 수집")
     sp_import.add_argument("input", help="오디오 파일 또는 폴더 경로")
+    sp_import.add_argument("--voice-dir", required=True, help="캐릭터 음성 폴더 (예: data/voice/lunabi)")
 
-    # --- serve ---
     sp_serve = sub.add_parser("serve", help="라벨링 UI 서버 실행")
     sp_serve.add_argument("-v", "--verbose", action="store_true")
     sp_serve.add_argument("-c", "--config", default="config.yaml")
     sp_serve.add_argument("--host", default=None)
     sp_serve.add_argument("--port", type=int, default=None)
 
-    # --- train ---
     sp_train = sub.add_parser("train", help="CNN 모델 학습")
     sp_train.add_argument("-v", "--verbose", action="store_true")
     sp_train.add_argument("-c", "--config", default="config.yaml")
     sp_train.add_argument("--voice-dir", required=True, help="캐릭터 음성 폴더 (예: data/voice/lunabi)")
 
-    # --- predict ---
     sp_predict = sub.add_parser("predict", help="오디오 품질 예측")
     sp_predict.add_argument("input", help="오디오 파일 또는 폴더 경로")
     sp_predict.add_argument("-v", "--verbose", action="store_true")

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -8,18 +7,25 @@ from fastapi.responses import FileResponse, HTMLResponse
 from loguru import logger
 from pydantic import BaseModel
 
-from src.atomic_file import atomic_write
 from src.server.context import ServiceContext
 from src.server.paths import PROJECT_ROOT, validate_name
 from src.server.state import context_of
+from src.voices.quality_labels import (
+    BAD,
+    GOOD,
+    UNLABELED,
+    count_labels,
+    list_audio,
+    quality_labels_path,
+    read_quality_labels,
+    vocal_dir_of,
+    write_quality_labels,
+)
 
 api_router = APIRouter(prefix="/voice-checker", tags=["voice-checker"])
 page_router = APIRouter(tags=["voice-checker"])
 
 _LABELER_HTML = PROJECT_ROOT / "tools" / "voice-checker" / "tools" / "labeler.html"
-
-_AUDIO_EXTS = {".wav", ".flac", ".mp3", ".ogg", ".m4a"}
-_LABELS_FILENAME = "quality_labels.json"
 
 
 def _require_vc(request: Request) -> ServiceContext:
@@ -31,41 +37,15 @@ def _require_vc(request: Request) -> ServiceContext:
     return ctx
 
 
-def _get_vocal_dir(ctx: ServiceContext, voice: str) -> Path:
-    vocal_dir = Path(ctx.config.voices_dir) / validate_name(voice, "voice 이름") / "step1" / "03_vocal"
+def _voice_dir(ctx: ServiceContext, voice: str) -> Path:
+    return Path(ctx.config.voices_dir) / validate_name(voice, "voice 이름")
+
+
+def _require_vocal_dir(ctx: ServiceContext, voice: str) -> Path:
+    vocal_dir = vocal_dir_of(_voice_dir(ctx, voice))
     if not vocal_dir.is_dir():
         raise HTTPException(404, detail=f"'{voice}' 의 step1/03_vocal 디렉토리가 없습니다")
     return vocal_dir
-
-
-def _get_labels_path(ctx: ServiceContext, voice: str) -> Path:
-    return Path(ctx.config.voices_dir) / validate_name(voice, "voice 이름") / _LABELS_FILENAME
-
-
-def _load_labels(labels_path: Path) -> dict[str, str]:
-    if not labels_path.exists():
-        return {}
-    with open(labels_path, encoding="utf-8") as f:
-        data = json.load(f)
-    return {entry["name"]: entry["label"] for entry in data.get("files", [])}
-
-
-def _save_labels(labels_path: Path, labels: dict[str, str]) -> None:
-    labels_path.parent.mkdir(parents=True, exist_ok=True)
-    files = [{"name": name, "label": label} for name, label in sorted(labels.items())]
-    with atomic_write(labels_path) as f:
-        json.dump({"files": files}, f, ensure_ascii=False, indent=2)
-
-
-def _scan_audio_files(vocal_dir: Path, labels: dict[str, str]) -> list[dict]:
-    result = []
-    for f in sorted(vocal_dir.iterdir()):
-        if f.is_file() and f.suffix.lower() in _AUDIO_EXTS:
-            result.append({
-                "name": f.name,
-                "label": labels.get(f.name, "unlabeled"),
-            })
-    return result
 
 
 @page_router.get("/voice-checker/labeling", response_class=HTMLResponse)
@@ -89,22 +69,17 @@ async def voice_checker_labeling_page(request: Request):
 async def list_files(voice: str, request: Request):
     """voice의 step1/03_vocal 오디오 파일 목록 + 라벨 + 통계를 반환한다."""
     ctx = _require_vc(request)
-    vocal_dir = _get_vocal_dir(ctx, voice)
-    labels = _load_labels(_get_labels_path(ctx, voice))
-    files = _scan_audio_files(vocal_dir, labels)
-
-    counts = {"good": 0, "bad": 0, "unlabeled": 0}
-    for entry in files:
-        counts[entry["label"]] = counts.get(entry["label"], 0) + 1
-
-    return {"files": files, "counts": counts}
+    vocal_dir = _require_vocal_dir(ctx, voice)
+    labels = read_quality_labels(quality_labels_path(_voice_dir(ctx, voice)))
+    files = [{"name": path.name, "label": labels.get(path.name, UNLABELED)} for path in list_audio(vocal_dir)]
+    return {"files": files, "counts": count_labels([entry["label"] for entry in files])}
 
 
 @api_router.get("/{voice}/files/{name}/audio")
 async def get_audio(voice: str, name: str, request: Request):
     """오디오 파일을 스트리밍한다."""
     ctx = _require_vc(request)
-    vocal_dir = _get_vocal_dir(ctx, voice)
+    vocal_dir = _require_vocal_dir(ctx, voice)
     audio_path = vocal_dir / name
     if not audio_path.exists():
         raise HTTPException(404, detail=f"파일 없음: {name}")
@@ -118,17 +93,16 @@ class LabelUpdate(BaseModel):
 @api_router.patch("/{voice}/files/{name}/label")
 async def update_label(voice: str, name: str, body: LabelUpdate, request: Request):
     """파일의 라벨을 변경한다."""
-    if body.label not in ("good", "bad", "unlabeled"):
+    if body.label not in (GOOD, BAD, UNLABELED):
         raise HTTPException(400, detail="label은 good, bad, unlabeled 중 하나여야 합니다")
 
     ctx = _require_vc(request)
-    vocal_dir = _get_vocal_dir(ctx, voice)
+    vocal_dir = _require_vocal_dir(ctx, voice)
     if not (vocal_dir / name).exists():
         raise HTTPException(404, detail=f"파일 없음: {name}")
 
-    labels = _load_labels(_get_labels_path(ctx, voice))
-    labels[name] = body.label
-    _save_labels(_get_labels_path(ctx, voice), labels)
+    labels_path = quality_labels_path(_voice_dir(ctx, voice))
+    write_quality_labels(labels_path, read_quality_labels(labels_path) | {name: body.label})
 
     logger.info("{}/{} -> {}", voice, name, body.label)
     return {"name": name, "label": body.label}

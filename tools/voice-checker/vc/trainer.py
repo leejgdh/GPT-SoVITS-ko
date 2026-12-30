@@ -1,6 +1,6 @@
-"""CNN 모델 학습 루프."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import torch
@@ -26,9 +26,8 @@ def run_training(
     config: Config,
     data_dir: Path,
     labels_file: Path,
-    output_dir: Path,
+    model_path: Path,
 ) -> None:
-    """학습을 실행하고 최적 모델을 저장한다."""
     tc = config.training
     ac = config.augmentation
 
@@ -36,21 +35,19 @@ def run_training(
     device = _detect_device()
     logger.info("디바이스: {}", device)
 
-    # 데이터셋
     transform = MelSpectrogramTransform(config.audio)
     augmentation = AudioAugmentation(ac) if ac.enabled else None
 
     full_dataset = AudioQualityDataset(
         data_dir, labels_file, transform,
-        augmentation=None,  # 검증셋은 증강 없이
+        augmentation=None,
         oversample_minority=1,
     )
 
     if len(full_dataset) == 0:
         logger.error("라벨된 데이터가 없습니다. 먼저 라벨링을 수행하세요.")
-        return
+        sys.exit(1)
 
-    # train/val 분할 (stratified)
     labels = [s[1] for s in full_dataset.samples]
     indices = list(range(len(full_dataset)))
 
@@ -59,15 +56,12 @@ def run_training(
         stratify=labels, random_state=tc.seed,
     )
 
-    # 학습셋: 증강 + 오버샘플링 적용
     train_dataset = AudioQualityDataset(
         data_dir, labels_file, transform,
         augmentation=augmentation,
         oversample_minority=ac.minority_oversample if ac.enabled else 1,
     )
 
-    # Subset으로 분할하되, 오버샘플링된 학습 데이터셋에서 원본 인덱스 기준으로 필터
-    # 단순화: 전체를 학습+증강으로 사용하고 val은 원본 데이터셋에서 분할
     val_subset = Subset(full_dataset, val_idx)
 
     train_loader = DataLoader(
@@ -79,12 +73,10 @@ def run_training(
         shuffle=False, num_workers=0,
     )
 
-    # 모델
     model = AudioQualityCNN().to(device)
     param_count = sum(p.numel() for p in model.parameters())
     logger.info("모델 파라미터: {:,}", param_count)
 
-    # 클래스 가중치 (불균형 보정)
     good_count = sum(1 for _, l in full_dataset.samples if l == 0)
     bad_count = sum(1 for _, l in full_dataset.samples if l == 1)
     pos_weight = torch.tensor([good_count / max(bad_count, 1)], device=device)
@@ -97,14 +89,11 @@ def run_training(
         weight_decay=tc.weight_decay,
     )
 
-    # 학습 루프
     best_val_loss = float("inf")
     patience_counter = 0
-    output_dir.mkdir(parents=True, exist_ok=True)
-    best_model_path = output_dir / "best_model.pth"
+    model_path.parent.mkdir(parents=True, exist_ok=True)
 
     for epoch in range(1, tc.epochs + 1):
-        # -- Train --
         model.train()
         train_loss = 0.0
         train_correct = 0
@@ -128,7 +117,6 @@ def run_training(
         train_loss /= max(train_total, 1)
         train_acc = train_correct / max(train_total, 1)
 
-        # -- Validation --
         model.eval()
         val_loss = 0.0
         val_correct = 0
@@ -149,8 +137,8 @@ def run_training(
                 val_correct += (preds == label).sum().item()
                 val_total += mel.size(0)
 
-                all_preds.extend(preds.cpu().int().squeeze().tolist())
-                all_labels.extend(label.cpu().int().squeeze().tolist())
+                all_preds.extend(preds.cpu().int().flatten().tolist())
+                all_labels.extend(label.cpu().int().flatten().tolist())
 
         val_loss /= max(val_total, 1)
         val_acc = val_correct / max(val_total, 1)
@@ -160,7 +148,6 @@ def run_training(
             epoch, tc.epochs, train_loss, train_acc, val_loss, val_acc,
         )
 
-        # 베스트 모델 저장
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             patience_counter = 0
@@ -175,7 +162,7 @@ def run_training(
                 },
                 "val_acc": val_acc,
                 "epoch": epoch,
-            }, best_model_path)
+            }, model_path)
             logger.info("  → best 모델 저장 (val_loss={:.4f})", val_loss)
         else:
             patience_counter += 1
@@ -183,7 +170,6 @@ def run_training(
                 logger.info("Early stopping (patience={})", tc.early_stop_patience)
                 break
 
-    # 최종 리포트
     if all_labels:
         report = classification_report(
             all_labels, all_preds,
@@ -192,4 +178,4 @@ def run_training(
         )
         logger.info("최종 분류 리포트:\n{}", report)
 
-    logger.info("학습 완료 → {}", best_model_path)
+    logger.info("학습 완료 → {}", model_path)

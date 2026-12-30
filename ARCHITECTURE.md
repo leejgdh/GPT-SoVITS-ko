@@ -23,7 +23,7 @@
 | `src/server/` | API router, 합성 model 의 load · 해제, 접근 제어 |
 | `src/server/speech/` | 합성 응답의 encoding · 스트리밍 event · 오류 형식 |
 | `src/atomic_file.py` | 임시 file 에 쓴 뒤 원본과 교체 |
-| `src/voices/` | voice 작업 folder, 라벨 목록, voice 점유 관리, 합성에 쓰는 가중치 등록 · 정리 |
+| `src/voices/` | voice 작업 folder, 라벨 목록, 음질 라벨, voice 점유 관리, 합성에 쓰는 가중치 등록 · 정리 |
 | `scripts/` | 단계별 실행 script (`data_preparation` · `preprocessing` · `training` · `inference` · `export`) |
 | `tools/audio/` | 목소리 분리 engine(`voice_isolator.py`), 음성 읽기 · 자르기 |
 | `tools/training/` | 학습 설정 생성, GPT 가중치 선택, 학습 공통 code |
