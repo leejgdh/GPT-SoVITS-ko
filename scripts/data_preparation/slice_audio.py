@@ -14,6 +14,7 @@ import numpy as np
 from loguru import logger
 from scipy.io import wavfile
 
+from src.atomic_file import atomic_write
 from src.dataset.files import list_audio_files
 from src.exceptions import LeftoverSlicesError
 from tools.audio.slicer import Slicer
@@ -96,7 +97,8 @@ def _slice_file(inp_path: str, args: argparse.Namespace) -> None:
         )
 
     for name, chunk in chunks.items():
-        wavfile.write(os.path.join(args.output_dir, name), _SAMPLE_RATE, (chunk * 32767).astype(np.int16))
+        with atomic_write(os.path.join(args.output_dir, name), binary=True) as f:
+            wavfile.write(f, _SAMPLE_RATE, (chunk * 32767).astype(np.int16))
     logger.info("{} -> {} 개 (무음 기준 {:.1f} dB)", source, len(chunks), threshold)
 
 

@@ -21,6 +21,7 @@
 | `src/dataset/` | 학습 단계별 file 위치와 받는 형식, 학습 자료 읽기 |
 | `src/jobs/` | API 로 요청한 학습 작업의 종류 · 대기열 · 기록 |
 | `src/server/` | API router, 합성 model 의 load · 해제, 접근 제어 |
+| `src/atomic_file.py` | 임시 file 에 쓴 뒤 원본과 교체 |
 | `src/voices/` | voice 작업 folder, 합성에 쓰는 가중치 등록 · 정리 |
 | `scripts/` | 단계별 실행 script (`data_preparation` · `preprocessing` · `training` · `inference` · `export`) |
 | `tools/audio/` | 목소리 분리 engine(`voice_isolator.py`), 음성 읽기 · 자르기 |

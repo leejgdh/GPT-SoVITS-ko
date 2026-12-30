@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 import yaml
 from loguru import logger
 
+from src.atomic_file import atomic_write
+
 _VOICE_YAML = "voice.yaml"
 
 
@@ -127,8 +129,6 @@ def save_voice_profile(voice_dir: str, profile: VoiceProfile) -> None:
             for name, emotion in profile.emotions.items()
         },
     }
-    pending_path = f"{yaml_path}.tmp"
-    with open(pending_path, "w", encoding="utf-8") as f:
+    with atomic_write(yaml_path) as f:
         yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
-    os.replace(pending_path, yaml_path)
     logger.info("voice.yaml 저장: {}", yaml_path)
