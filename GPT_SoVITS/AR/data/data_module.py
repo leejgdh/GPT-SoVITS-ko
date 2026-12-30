@@ -3,7 +3,8 @@ from torch.utils.data import DataLoader
 
 from AR.data.bucket_sampler import DistributedBucketSampler
 from AR.data.dataset import Text2SemanticDataset
-from AR.data.samples import fill_to_minimum, load_samples, split_samples
+from AR.data.samples import load_samples
+from tools.training.sample_split import fill_to_minimum, split_validation
 
 
 class Text2SemanticDataModule(LightningDataModule):
@@ -16,7 +17,7 @@ class Text2SemanticDataModule(LightningDataModule):
 
     def setup(self, stage=None):
         samples = load_samples(self.phoneme_path, self.semantic_path, self.config["data"]["max_sec"])
-        train, val = split_samples(
+        train, val = split_validation(
             samples, self.config["early_stopping"]["val_ratio"], self.config["train"]["seed"],
         )
         self._train_dataset = self._make_dataset(fill_to_minimum(train))

@@ -112,13 +112,13 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 
 | 위치 | 하는 일 |
 |---|---|
-| `GPT_SoVITS/AR/data/samples.py` | 음성을 학습용과 검증용으로 나눔 |
+| `tools/training/sample_split.py` | 음성을 학습용과 검증용으로 나눔 |
 | `GPT_SoVITS/AR/models/t2s_lightning_module.py` | epoch 마다 검증용 음성의 loss 를 잼 |
-| `tools/training/gpt_callbacks.py` | 검증 loss 가 가장 낮은 epoch 의 가중치만 남김 |
-| `scripts/training/s1_train.py` | 검증 loss 가 더 낮아지지 않으면 학습을 끝냄 |
+| `tools/training/best_weight.py` | 검증 loss 가 가장 낮은 epoch 의 가중치만 남기고 멈출 시점을 정함 |
+| `tools/training/gpt_callbacks.py` | GPT 학습에서 `best_weight.py` 를 부름 |
 
 - 검증용 비율 · 기다리는 epoch 수 · 최대 epoch 은 `GPT_SoVITS/configs/s1longer-v2.yaml` 에 있음
-- 학습을 재개할 때 기록된 가중치 file 이 없으면 가장 낮은 검증 loss 를 다시 찾음
+- 가장 낮은 검증 loss 와 가중치 경로는 학습 log folder 의 `best_weight.json` 에 기록함. 학습을 재개할 때 그 가중치 file 이 없으면 다시 찾음
 - SoVITS 는 정해진 epoch 만큼 학습함
 
 ## 말투 · 음색 선택

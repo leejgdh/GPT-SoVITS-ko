@@ -22,11 +22,12 @@ from AR.utils.io import load_yaml_config
 from feature_extractor.korean_bert import BERT_REPOS
 from loguru import logger as log
 from pytorch_lightning import Trainer, seed_everything
-from pytorch_lightning.callbacks import EarlyStopping, ModelCheckpoint
+from pytorch_lightning.callbacks import ModelCheckpoint
 from pytorch_lightning.loggers import TensorBoardLogger
 
+from tools.training.best_weight import BestWeightKeeper
 from tools.training.config_builder import PRETRAINED_S1, build_s1_config
-from tools.training.gpt_callbacks import VAL_LOSS, BestWeightSaver
+from tools.training.gpt_callbacks import BestWeightSaver
 
 logging.getLogger("numba").setLevel(logging.WARNING)
 logging.getLogger("matplotlib").setLevel(logging.WARNING)
@@ -43,9 +44,19 @@ def train(config_path: str) -> None:
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     seed_everything(config["train"]["seed"], workers=True)
+    try:
+        newest_ckpt_name = get_newest_ckpt(os.listdir(ckpt_dir))
+        ckpt_path = ckpt_dir / newest_ckpt_name
+    except Exception:
+        ckpt_path = None
+    log.info("ckpt_path: {}", ckpt_path)
     callbacks = [
-        BestWeightSaver(config, config["train"]["half_weights_save_dir"], config["train"]["exp_name"]),
-        EarlyStopping(monitor=VAL_LOSS, mode="min", patience=config["early_stopping"]["patience"]),
+        BestWeightSaver(
+            BestWeightKeeper(
+                str(output_dir), config["early_stopping"]["patience"], resumed=ckpt_path is not None,
+            ),
+            config, config["train"]["half_weights_save_dir"], config["train"]["exp_name"],
+        ),
         ModelCheckpoint(
             dirpath=ckpt_dir,
             save_top_k=1,
@@ -77,12 +88,6 @@ def train(config_path: str) -> None:
         phoneme_path=config["train_phoneme_path"],
     )
 
-    try:
-        newest_ckpt_name = get_newest_ckpt(os.listdir(ckpt_dir))
-        ckpt_path = ckpt_dir / newest_ckpt_name
-    except Exception:
-        ckpt_path = None
-    log.info("ckpt_path: {}", ckpt_path)
     trainer.fit(model, data_module, ckpt_path=ckpt_path)
 
 
