@@ -45,6 +45,10 @@ class InvalidLabelListError(TTSServiceError):
     pass
 
 
+class LeftoverSlicesError(TTSServiceError):
+    pass
+
+
 class CleanupError(TTSServiceError):
     pass
 
@@ -61,5 +65,6 @@ __all__ = [
     "StageFileExistsError",
     "InvalidFileNameError",
     "InvalidLabelListError",
+    "LeftoverSlicesError",
     "CleanupError",
 ]

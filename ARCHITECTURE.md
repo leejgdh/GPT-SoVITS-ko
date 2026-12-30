@@ -23,6 +23,7 @@
 | `src/server/` | API router, 합성 model 의 load · 해제, 접근 제어 |
 | `src/voices/` | voice 작업 folder, 합성에 쓰는 가중치 등록 · 정리 |
 | `scripts/` | 단계별 실행 script (`data_preparation` · `preprocessing` · `training` · `inference` · `export`) |
+| `tools/audio/` | 목소리 분리 engine(`voice_isolator.py`), 음성 읽기 · 자르기 |
 | `tools/training/` | 학습 설정 생성, 학습 공통 code |
 | `tools/voice-checker/` | 음성 품질 판정 model |
 | `GPT_SoVITS/` | TTS model 과 합성 engine (RVC-Boss/GPT-SoVITS 기반) |
@@ -51,7 +52,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  raw[raw_audio] --> s1["step1: denoise → slice → uvr5 → asr → classify"]
+  raw[raw_audio] --> s1["step1: isolate → slice → asr → classify"]
   s1 --> text[get-text]
   text --> bert[get-bert]
   s1 --> audio["get-hubert → get-sv → get-semantic"]
@@ -85,6 +86,6 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 
 | 대상 | 용도 |
 |---|---|
-| HuggingFace | 사전 학습 model 내려받기 |
+| HuggingFace | 사전 학습 model · Voice Isolator · Whisper 내려받기 |
 | agent-core | 합성 API 호출, 관리 화면에서 voice · 학습 작업 관리 |
 | wake-word | 학습용 음성 합성 |

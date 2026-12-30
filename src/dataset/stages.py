@@ -29,8 +29,7 @@ STAGES: dict[str, Stage] = {
     stage.key: stage
     for stage in (
         Stage("raw_audio", "raw_audio", recursive=False, accepts=_AUDIO),
-        Stage("denoise", "step1/01_denoise", recursive=False, accepts=_AUDIO),
-        Stage("sliced", "step1/02_sliced", recursive=False, accepts=_AUDIO),
+        Stage("isolated", "step1/01_isolated", recursive=False, accepts=_AUDIO),
         Stage("vocal", "step1/03_vocal", recursive=False, accepts=_AUDIO),
         Stage("asr", "step1/04_asr", recursive=False, accepts=frozenset({".list"})),
         Stage("step2", "step2/{version}", recursive=False, accepts=frozenset({".txt", ".tsv"})),
