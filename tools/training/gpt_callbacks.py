@@ -23,9 +23,13 @@ class BestWeightSaver(Callback):
         return {"best_loss": self._best_loss, "best_epoch": self._best_epoch, "best_path": self._best_path}
 
     def load_state_dict(self, state_dict: dict) -> None:
+        best_path = state_dict["best_path"]
+        if best_path is None or not os.path.exists(best_path):
+            logger.info("재개 지점에 기록된 가중치가 없어 가장 낮은 검증 loss 를 다시 찾습니다: {}", best_path)
+            return
         self._best_loss = state_dict["best_loss"]
         self._best_epoch = state_dict["best_epoch"]
-        self._best_path = state_dict["best_path"]
+        self._best_path = best_path
 
     def on_validation_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         epoch = trainer.current_epoch + 1
