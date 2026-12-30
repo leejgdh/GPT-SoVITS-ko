@@ -269,7 +269,9 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 |-----------|------|
 | `GET /voices` | Voice 목록, 지금 올라가 있는 음색 voice · 말투 voice |
 | `GET /voices/{name}` | Voice 상세 |
-| `GET /voices/{name}/emotions` | 감정 매핑 |
+| `GET /voices/{name}/emotions` · `DELETE /voices/{name}/emotions` | 감정 목록 · 삭제 |
+| `PUT /voices/{name}/emotions/{emotion}` | 라벨 음성을 감정으로 등록 (`label_index`) |
+| `POST /voices/{name}/emotions/{emotion}/upload` | 음성 파일을 올려 감정으로 등록 (`file` · `ref_text`) |
 | `GET /voices/{name}/labels` | ASR 라벨 + 통계 |
 | `POST /voices` · `POST /voices/reload` | voice 폴더 생성 · voice 재스캔 |
 | `POST /voices/{name}/dataset/{stage}/files` · `DELETE /voices/{name}/dataset/{stage}/files` | 단계 폴더에 파일 올리기 · 지우기 (단계마다 받는 확장자가 다름 — `GET /voices/{name}/dataset` 의 `accepts`) |
@@ -308,7 +310,7 @@ emotions:
     ref_text: "기쁜 톤의 참조 텍스트"
 ```
 
-감정 추가는 API (`POST /voices/{name}/emotions`) 또는 yaml 직접 편집.
+감정 추가는 API (`PUT /voices/{name}/emotions/{emotion}` · `POST /voices/{name}/emotions/{emotion}/upload`) 또는 yaml 직접 편집.
 
 ---
 
