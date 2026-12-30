@@ -22,6 +22,7 @@ from src.server.speech.encoding import AUDIO_FORMATS, AudioFormat, apply_volume
 from src.server.speech.errors import openai_error, suspended_error
 from src.server.speech.stream import SpeechStream, speech_events, synthesize_chunks
 from src.server.state import context_of
+from tools.model_versions import FLOW_VERSIONS
 
 router = APIRouter()
 
@@ -51,7 +52,7 @@ class SpeechRequest(BaseModel):
     seed: int = -1
     parallel_infer: bool = True
     repetition_penalty: float = 1.35
-    sample_steps: int = 32
+    sample_steps: int | None = Field(default=None, gt=0)
     super_sampling: bool = False
     overlap_length: int = 2
     min_chunk_length: int = 16
@@ -59,7 +60,6 @@ class SpeechRequest(BaseModel):
 
 
 _STREAM_FORMATS = ("audio", "sse")
-_SHARED_REF_VERSIONS = frozenset({"v3", "v4"})
 
 
 def _check_params(
@@ -135,7 +135,7 @@ def _style_mismatch(voice: VoiceProfile, style: VoiceProfile) -> JSONResponse | 
             400, f"style_voice 의 version({style.version})이 voice 의 version({voice.version})과 다릅니다",
             param="style_voice", code="style_voice_unsupported",
         )
-    if voice.version in _SHARED_REF_VERSIONS:
+    if voice.version in FLOW_VERSIONS:
         return openai_error(
             400, f"{voice.version} 은 style_voice 를 지원하지 않습니다",
             param="style_voice", code="style_voice_unsupported",
@@ -175,7 +175,7 @@ async def create_speech(request: Request, body: SpeechRequest):
     mismatch = _style_mismatch(voice, style)
     if mismatch is not None:
         return mismatch
-    if body.word_timestamps and voice.version in _SHARED_REF_VERSIONS:
+    if body.word_timestamps and voice.version in FLOW_VERSIONS:
         return openai_error(
             400, f"{voice.version} 은 word_timestamps 를 지원하지 않습니다",
             param="word_timestamps", code="word_timestamps_unsupported",

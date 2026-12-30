@@ -1,8 +1,3 @@
-"""TTS 설정 관리.
-
-모든 버전(v1~v4, v2Pro, v2ProPlus)의 기본 설정을 정의하고,
-YAML 파일과의 직렬화/역직렬화를 담당한다.
-"""
 from __future__ import annotations
 
 import os
@@ -11,6 +6,9 @@ from copy import deepcopy
 import torch
 import yaml
 from loguru import logger
+
+from tools.model_versions import MODEL_VERSIONS
+from tools.utils.download import pretrained_path
 
 
 class DictToAttrRecursive(dict):
@@ -41,69 +39,30 @@ class DictToAttrRecursive(dict):
             raise AttributeError(f"Attribute {item} not found")
 
 
-class TTS_Config:
-    default_configs = {
-        "v1": {
-            "device": "cpu",
-            "is_half": False,
-            "version": "v1",
-            "t2s_weights_path": "GPT_SoVITS/pretrained_models/s1bert25hz-2kh-longer-epoch=68e-step=50232.ckpt",
-            "vits_weights_path": "GPT_SoVITS/pretrained_models/s2G488k.pth",
-            "hubert_base_path": "GPT_SoVITS/pretrained_models/chinese-hubert-base",
-        },
-        "v2": {
-            "device": "cpu",
-            "is_half": False,
-            "version": "v2",
-            "t2s_weights_path": "GPT_SoVITS/pretrained_models/gsv-v2final-pretrained/s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt",
-            "vits_weights_path": "GPT_SoVITS/pretrained_models/gsv-v2final-pretrained/s2G2333k.pth",
-            "hubert_base_path": "GPT_SoVITS/pretrained_models/chinese-hubert-base",
-        },
-        "v3": {
-            "device": "cpu",
-            "is_half": False,
-            "version": "v3",
-            "t2s_weights_path": "GPT_SoVITS/pretrained_models/s1v3.ckpt",
-            "vits_weights_path": "GPT_SoVITS/pretrained_models/s2Gv3.pth",
-            "hubert_base_path": "GPT_SoVITS/pretrained_models/chinese-hubert-base",
-        },
-        "v4": {
-            "device": "cpu",
-            "is_half": False,
-            "version": "v4",
-            "t2s_weights_path": "GPT_SoVITS/pretrained_models/s1v3.ckpt",
-            "vits_weights_path": "GPT_SoVITS/pretrained_models/gsv-v4-pretrained/s2Gv4.pth",
-            "hubert_base_path": "GPT_SoVITS/pretrained_models/chinese-hubert-base",
-        },
-        "v2Pro": {
-            "device": "cpu",
-            "is_half": False,
-            "version": "v2Pro",
-            "t2s_weights_path": "GPT_SoVITS/pretrained_models/s1v3.ckpt",
-            "vits_weights_path": "GPT_SoVITS/pretrained_models/v2Pro/s2Gv2Pro.pth",
-            "hubert_base_path": "GPT_SoVITS/pretrained_models/chinese-hubert-base",
-        },
-        "v2ProPlus": {
-            "device": "cpu",
-            "is_half": False,
-            "version": "v2ProPlus",
-            "t2s_weights_path": "GPT_SoVITS/pretrained_models/s1v3.ckpt",
-            "vits_weights_path": "GPT_SoVITS/pretrained_models/v2Pro/s2Gv2ProPlus.pth",
-            "hubert_base_path": "GPT_SoVITS/pretrained_models/chinese-hubert-base",
-        },
+def _default_config(version: str, gpt: str, sovits: str) -> dict:
+    return {
+        "device": "cpu",
+        "is_half": False,
+        "version": version,
+        "t2s_weights_path": pretrained_path(gpt),
+        "vits_weights_path": pretrained_path(sovits),
+        "hubert_base_path": pretrained_path("chinese-hubert-base"),
     }
+
+
+_DEFAULT_CONFIGS = {
+    "v1": _default_config("v1", "s1bert25hz-2kh-longer-epoch=68e-step=50232.ckpt", "s2G488k.pth"),
+    **{name: _default_config(name, version.gpt, version.sovits) for name, version in MODEL_VERSIONS.items()},
+}
+
+
+class TTS_Config:
+    default_configs = _DEFAULT_CONFIGS
     configs: dict = None
     v1_languages: list = ["auto", "en", "ja", "ko"]
     v2_languages: list = ["auto", "en", "ja", "ko", "all_ja", "all_ko"]
     languages: list = v2_languages
-    mute_tokens: dict = {
-        "v1": 486,
-        "v2": 486,
-        "v2Pro": 486,
-        "v2ProPlus": 486,
-        "v3": 486,
-        "v4": 486,
-    }
+    mute_token: int = 486
     mute_emb_sim_matrix: torch.Tensor = None
 
     def __init__(self, configs: dict = None, config_save_path: str = None):
@@ -130,7 +89,7 @@ class TTS_Config:
 
         version = self.configs.get("version", None)
         self.version = version
-        assert self.version in ["v1", "v2", "v3", "v4", "v2Pro", "v2ProPlus"], "Invalid version!"
+        assert self.version in _DEFAULT_CONFIGS, "Invalid version!"
         self.t2s_weights_path = self.configs.get("t2s_weights_path", None)
         self.vits_weights_path = self.configs.get("vits_weights_path", None)
         self.hubert_base_path = self.configs.get("hubert_base_path", None)

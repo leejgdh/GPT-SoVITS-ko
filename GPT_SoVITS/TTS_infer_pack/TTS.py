@@ -34,7 +34,9 @@ try:
     from tools.audio.super_res import AP_BWE
 except ImportError:
     AP_BWE = None
+from tools.model_versions import FLOW_VERSIONS, SPEAKER_EMBEDDING_VERSIONS, Vocoder
 from tools.utils.file_stamp import FileStamp
+from TTS_infer_pack.flow_synthesis import FlowSynthesizer, load_flow_model, load_vocoder
 from TTS_infer_pack.reference import (
     PromptKey,
     PromptText,
@@ -112,18 +114,11 @@ class TTS:
         self.vits_model = None
         self.hubert_model: CNHubert = None
         self.vocoder = None
+        self.vocoder_spec: Vocoder | None = None
         self.sr_model = None
         self.sv_model = None
         self.sr_model_not_exist: bool = False
-        self.is_v2pro: bool = False
-
-        self.vocoder_configs: dict = {
-            "sr": None,
-            "T_ref": None,
-            "T_chunk": None,
-            "upsample_rate": None,
-            "overlapped_len": None,
-        }
+        self.uses_speaker_embedding: bool = False
 
         self.text_preprocessor: TextPreprocessor = TextPreprocessor(self.configs.device)
 
@@ -152,8 +147,9 @@ class TTS:
 
     def init_vits_weights(self, weights_path: str):
         self.configs.vits_weights_path = weights_path
-        version, model_version, if_lora_v3 = get_sovits_version_from_path_fast(weights_path)
-        if "Pro" in model_version:
+        _, model_version, is_lora = get_sovits_version_from_path_fast(weights_path)
+        self.uses_speaker_embedding = model_version in SPEAKER_EMBEDDING_VERSIONS
+        if self.uses_speaker_embedding:
             self.init_sv_model()
 
         dict_s2 = load_sovits_new(weights_path)
@@ -165,16 +161,11 @@ class TTS:
             hps["model"]["version"] = "v1"
         else:
             hps["model"]["version"] = "v2"
-        version = hps["model"]["version"]
-
-        v3v4set = {"v3", "v4"}
-        if model_version not in v3v4set:
-            if "Pro" not in model_version:
-                model_version = version
-            else:
-                hps["model"]["version"] = model_version
-        else:
+        flow = FLOW_VERSIONS.get(model_version)
+        if flow is not None or self.uses_speaker_embedding:
             hps["model"]["version"] = model_version
+        else:
+            model_version = hps["model"]["version"]
 
         self.configs.filter_length = hps["data"]["filter_length"]
         self.configs.segment_size = hps["train"]["segment_size"]
@@ -187,18 +178,16 @@ class TTS:
 
         self.configs.update_version(model_version)
 
-        if model_version not in v3v4set:
+        self.configs.use_vocoder = flow is not None
+        if flow is None:
             vits_model = SynthesizerTrn(
                 self.configs.filter_length // 2 + 1,
                 self.configs.segment_size // self.configs.hop_length,
                 n_speakers=self.configs.n_speakers,
                 **kwargs,
             )
-            self.configs.use_vocoder = False
-
-            if if_lora_v3 == False:
-                load_result = vits_model.load_state_dict(dict_s2["weight"], strict=False)
-                logger.info("VITS 가중치 로드: {} ({})", weights_path, load_result)
+            load_result = vits_model.load_state_dict(dict_s2["weight"], strict=False)
+            logger.info("VITS 가중치 로드: {} ({})", weights_path, load_result)
 
             vits_model = vits_model.to(self.configs.device)
             vits_model = vits_model.eval()
@@ -206,21 +195,19 @@ class TTS:
             if self.configs.is_half and str(self.configs.device) != "cpu":
                 self.vits_model = self.vits_model.half()
         else:
-            from TTS_infer_pack import vocoder_v3v4
+            self.vits_model = load_flow_model(weights_path, dict_s2, hps, model_version, is_lora, self.configs)
+            if self.vocoder_spec != flow.vocoder:
+                self.vocoder = load_vocoder(flow.vocoder, self.configs.device, self.configs.is_half)
+                self.vocoder_spec = flow.vocoder
 
-            vits_model = vocoder_v3v4.load_v3v4_vits(
-                weights_path, dict_s2, hps, model_version, self.configs,
-                self.configs.device, self.configs.is_half,
-            )
-            self.vits_model = vits_model
-            self.configs.use_vocoder = True
-            self.vocoder, self.vocoder_configs = vocoder_v3v4.init_vocoder(
-                model_version, self.configs.device, self.configs.is_half, self.vocoder,
-            )
-
-        self.is_v2pro = model_version in {"v2Pro", "v2ProPlus"}
         self._codec = codec_fingerprint(self.vits_model)
         self.configs.save_configs()
+
+    def _flow_synthesizer(self) -> FlowSynthesizer:
+        return FlowSynthesizer(
+            self.vits_model, self.vocoder, FLOW_VERSIONS[self.configs.version],
+            self.configs.device, self.precision, resample, self.sola_algorithm,
+        )
 
     def init_t2s_weights(self, weights_path: str):
         logger.info("Text2Semantic 가중치 로드: {}", weights_path)
@@ -241,7 +228,7 @@ class TTS:
         self._init_korean_bert(config["model"].get("bert"))
 
         codebook = t2s_model.model.ar_audio_embedding.weight.clone()
-        mute_emb = codebook[self.configs.mute_tokens[self.configs.version]].unsqueeze(0)
+        mute_emb = codebook[self.configs.mute_token].unsqueeze(0)
         sim_matrix = F.cosine_similarity(mute_emb.float(), codebook.float(), dim=-1)
         self.configs.mute_emb_sim_matrix = sim_matrix
 
@@ -334,7 +321,7 @@ class TTS:
             filter_length=self.configs.filter_length,
             hop_length=self.configs.hop_length,
             win_length=self.configs.win_length,
-            with_speaker_audio=self.is_v2pro,
+            with_speaker_audio=self.uses_speaker_embedding,
         )
         if self._timbre is None or (self._timbre.source, self._timbre.format) != (source, spec_format):
             self._timbre = self._read_timbre(source, spec_format)
@@ -555,7 +542,7 @@ class TTS:
         set_seed(seed)
         parallel_infer = inputs.get("parallel_infer", True)
         repetition_penalty = inputs.get("repetition_penalty", 1.35)
-        sample_steps = inputs.get("sample_steps", 32)
+        sample_steps = inputs.get("sample_steps")
         super_sampling = inputs.get("super_sampling", False)
         word_timestamps = inputs.get("word_timestamps", False)
         streaming_mode = inputs.get("streaming_mode", False)
@@ -571,7 +558,7 @@ class TTS:
             logger.info("스트리밍 추론 모드 활성화됨")
             self.t2s_model.model.infer_panel = self.t2s_model.model.infer_panel_naive
         elif streaming_mode and self.configs.use_vocoder:
-            logger.warning("SoVITS v3/v4 모델은 스트리밍 추론을 지원하지 않아 분절 반환 모드로 전환됨")
+            logger.warning("flow matching 모델은 스트리밍 추론을 지원하지 않아 분절 반환 모드로 전환됨")
             streaming_mode = False
             return_fragment = True
             if parallel_infer:
@@ -600,7 +587,7 @@ class TTS:
             logger.warning("속도 조절 시 버킷 처리를 지원하지 않아 비활성화됨")
             split_bucket = False
         elif self.configs.use_vocoder and parallel_infer:
-            logger.warning("병렬 추론 모드에서 SoVITS v3/v4는 버킷 처리를 지원하지 않아 비활성화됨")
+            logger.warning("병렬 추론 모드에서 flow matching 모델은 버킷 처리를 지원하지 않아 비활성화됨")
             split_bucket = False
         else:
             logger.info("버킷 처리 모드 비활성화됨")
@@ -612,7 +599,7 @@ class TTS:
             assert prompt_lang in self.configs.languages
 
         if no_prompt_text and self.configs.use_vocoder:
-            raise NO_PROMPT_ERROR("prompt_text cannot be empty when using SoVITS_V3/V4")
+            raise NO_PROMPT_ERROR("prompt_text cannot be empty when using a flow matching model")
 
         if not ref_audio_path:
             raise ValueError("ref_audio_path cannot be empty")
@@ -663,9 +650,9 @@ class TTS:
             audio = []
             words = []
             is_first_package = True
-            output_sr = self.configs.sampling_rate if not self.configs.use_vocoder else self.vocoder_configs["sr"]
+            output_sr = self.configs.sampling_rate if not self.configs.use_vocoder else self.vocoder_spec.sampling_rate
             refer_audio_spec = [reference.timbre.spectrogram.to(dtype=self.precision, device=self.configs.device)]
-            sv_emb = [self.sv_model.compute_embedding3(reference.timbre.speaker_audio)] if self.is_v2pro else None
+            sv_emb = [self.sv_model.compute_embedding3(reference.timbre.speaker_audio)] if self.uses_speaker_embedding else None
             for item in data:
                 t3 = time.perf_counter()
                 if return_fragment or streaming_mode:
@@ -750,32 +737,12 @@ class TTS:
                                         [batch_phones[i]], [item["pieces"][i]], [audio_fragment], output_sr
                                     )
                     else:
-                        from TTS_infer_pack import vocoder_v3v4
-
-                        if parallel_infer:
-                            logger.info("병렬 오디오 생성 중")
-                            audio_fragments = vocoder_v3v4.vocoder_synthesis_batched(
-                                self.vits_model, self.vocoder, self.vocoder_configs,
-                                reference, self.precision, self.configs,
-                                idx_list, pred_semantic_list, batch_phones,
-                                speed=speed_factor, sample_steps=sample_steps,
-                                resample_fn=resample, sola_fn=self.sola_algorithm,
-                            )
-                            batch_audio_fragment.extend(audio_fragments)
-                        else:
-                            for i, idx in enumerate(tqdm(idx_list)):
-                                phones = batch_phones[i].unsqueeze(0).to(self.configs.device)
-                                _pred_semantic = (
-                                    pred_semantic_list[i][-idx:].unsqueeze(0).unsqueeze(0)
-                                )
-                                audio_fragment = vocoder_v3v4.vocoder_synthesis(
-                                    self.vits_model, self.vocoder, self.vocoder_configs,
-                                    reference, self.precision, self.configs,
-                                    _pred_semantic, phones, refer_audio_spec,
-                                    speed=speed_factor, sample_steps=sample_steps,
-                                    resample_fn=resample,
-                                )
-                                batch_audio_fragment.append(audio_fragment)
+                        batch_audio_fragment = self._flow_synthesizer().synthesize(
+                            reference,
+                            [semantic[-idx:] for semantic, idx in zip(pred_semantic_list, idx_list, strict=True)],
+                            batch_phones,
+                            speed=speed_factor, sample_steps=sample_steps, merged=parallel_infer,
+                        )
 
                 else:
                     semantic_token_generator = self.t2s_model.model.infer_panel(
@@ -799,14 +766,9 @@ class TTS:
                     phones = batch_phones[0].unsqueeze(0).to(self.configs.device)
                     is_first_chunk = True
 
-                    if not self.configs.use_vocoder:
-                        upsample_rate = math.prod(self.vits_model.upsample_rates) * (
-                            (2 if self.vits_model.semantic_frame_rate == "25hz" else 1) / speed_factor
-                        )
-                    else:
-                        upsample_rate = self.vocoder_configs["upsample_rate"] * (
-                            (3.875 if self.configs.version == "v3" else 4) / speed_factor
-                        )
+                    upsample_rate = math.prod(self.vits_model.upsample_rates) * (
+                        (2 if self.vits_model.semantic_frame_rate == "25hz" else 1) / speed_factor
+                    )
 
                     last_audio_chunk = None
                     last_latent = None
@@ -823,7 +785,7 @@ class TTS:
                                     speed_factor,
                                     False,
                                     0.0,
-                                    super_sampling if self.configs.use_vocoder and self.configs.version == "v3" else False,
+                                    super_sampling and self.configs.version == "v3",
                                 )
                             break
 
@@ -838,21 +800,17 @@ class TTS:
                         else:
                             overlap_len = overlap_length
 
-                        if not self.configs.use_vocoder:
-                            token_padding_length = 0
-                            audio_chunk, latent, latent_mask = self.vits_model.decode_streaming(
-                                _semantic_tokens.unsqueeze(0),
-                                phones, refer_audio_spec,
-                                speed=speed_factor,
-                                sv_emb=sv_emb,
-                                result_length=semantic_tokens.shape[-1] + overlap_len if not is_first_chunk else None,
-                                overlap_frames=last_latent[:, :, -overlap_len * (2 if self.vits_model.semantic_frame_rate == "25hz" else 1):]
-                                if last_latent is not None else None,
-                                padding_length=token_padding_length
-                            )
-                            audio_chunk = audio_chunk.detach()[0, 0, :]
-                        else:
-                            raise RuntimeError("SoVITS v3/v4 모델은 스트리밍 추론을 지원하지 않습니다")
+                        audio_chunk, latent, latent_mask = self.vits_model.decode_streaming(
+                            _semantic_tokens.unsqueeze(0),
+                            phones, refer_audio_spec,
+                            speed=speed_factor,
+                            sv_emb=sv_emb,
+                            result_length=semantic_tokens.shape[-1] + overlap_len if not is_first_chunk else None,
+                            overlap_frames=last_latent[:, :, -overlap_len * (2 if self.vits_model.semantic_frame_rate == "25hz" else 1):]
+                            if last_latent is not None else None,
+                            padding_length=0,
+                        )
+                        audio_chunk = audio_chunk.detach()[0, 0, :]
 
                         if overlap_len > overlap_length:
                             audio_chunk = audio_chunk[-int((overlap_length + semantic_tokens.shape[-1]) * upsample_rate):]
@@ -879,7 +837,7 @@ class TTS:
                                 speed_factor,
                                 False,
                                 0.0,
-                                super_sampling if self.configs.use_vocoder and self.configs.version == "v3" else False,
+                                super_sampling and self.configs.version == "v3",
                             )
 
                         if is_first_package:
@@ -899,7 +857,7 @@ class TTS:
                         speed_factor,
                         False,
                         fragment_interval,
-                        super_sampling if self.configs.use_vocoder and self.configs.version == "v3" else False,
+                        super_sampling and self.configs.version == "v3",
                         [batch_words],
                     )
                 elif streaming_mode:
@@ -924,7 +882,7 @@ class TTS:
                     speed_factor,
                     split_bucket,
                     fragment_interval,
-                    super_sampling if self.configs.use_vocoder and self.configs.version == "v3" else False,
+                    super_sampling and self.configs.version == "v3",
                     words if word_timestamps else None,
                 )
 
@@ -981,7 +939,7 @@ class TTS:
     ) -> SynthesizedAudio:
         if fragment_interval > 0:
             zero_wav = torch.zeros(
-                int(self.configs.sampling_rate * fragment_interval), dtype=self.precision, device=self.configs.device
+                int(sr * fragment_interval), dtype=self.precision, device=self.configs.device
             )
 
         for i, batch in enumerate(audio):

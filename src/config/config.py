@@ -136,26 +136,6 @@ def load_config(path: Path) -> Config:
     return cfg
 
 
-pretrained_sovits_name: dict[str, str] = {
-    "v2": "GPT_SoVITS/pretrained_models/gsv-v2final-pretrained/s2G2333k.pth",
-    "v3": "GPT_SoVITS/pretrained_models/s2Gv3.pth",
-    "v4": "GPT_SoVITS/pretrained_models/gsv-v4-pretrained/s2Gv4.pth",
-    "v2Pro": "GPT_SoVITS/pretrained_models/v2Pro/s2Gv2Pro.pth",
-    "v2ProPlus": "GPT_SoVITS/pretrained_models/v2Pro/s2Gv2ProPlus.pth",
-}
-
-pretrained_gpt_name: dict[str, str] = {
-    "v2": (
-        "GPT_SoVITS/pretrained_models/gsv-v2final-pretrained"
-        "/s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt"
-    ),
-    "v3": "GPT_SoVITS/pretrained_models/s1v3.ckpt",
-    "v4": "GPT_SoVITS/pretrained_models/s1v3.ckpt",
-    "v2Pro": "GPT_SoVITS/pretrained_models/s1v3.ckpt",
-    "v2ProPlus": "GPT_SoVITS/pretrained_models/s1v3.ckpt",
-}
-
-
 def get_device_dtype_sm(idx: int) -> tuple[torch.device, torch.dtype, float, float]:
     cpu = torch.device("cpu")
     cuda = torch.device(f"cuda:{idx}")
@@ -188,3 +168,7 @@ def detect_half() -> bool:
     gpu_count = torch.cuda.device_count()
     results = [get_device_dtype_sm(i) for i in range(max(gpu_count, 1))]
     return any(dtype == torch.float16 for _, dtype, _, _ in results)
+
+
+def with_detected_device(custom: dict[str, Any]) -> dict[str, Any]:
+    return {"device": str(detect_device()), "is_half": detect_half(), **custom}

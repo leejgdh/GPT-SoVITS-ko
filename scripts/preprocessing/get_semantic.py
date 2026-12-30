@@ -1,12 +1,3 @@
-# -*- coding: utf-8 -*-
-"""시맨틱 토큰 추출 (전처리 3단계).
-
-HuBERT 임베딩에서 SoVITS VQ-VAE를 통해
-시맨틱 토큰(양자화 코드)을 추출한다.
-
-출력:
-  - {opt_dir}/name2semantic-{i_part}.tsv  (시맨틱 토큰)
-"""
 from __future__ import annotations
 
 import argparse
@@ -17,28 +8,26 @@ import traceback
 
 from loguru import logger
 
-# -- 경로 부트스트랩 --
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from _bootstrap import filter_label_lines, parse_label_line, setup_paths
 
 setup_paths()
-# ---------------------------------------------------------------
 
 import torch
 import utils
 
-from tools.utils.download import ensure_file
+from tools.model_versions import MODEL_VERSIONS
+from tools.utils.download import ensure_pretrained, pretrained_path
 from tools.utils.audio import clean_path
 
 logging.getLogger("numba").setLevel(logging.WARNING)
 
-_DEFAULT_PRETRAINED_S2G = "GPT_SoVITS/pretrained_models/gsv-v2final-pretrained/s2G2333k.pth"
+_CODEC = MODEL_VERSIONS["v2"].sovits
+_DEFAULT_PRETRAINED_S2G = pretrained_path(_CODEC)
 _DEFAULT_S2CONFIG = "GPT_SoVITS/configs/s2.json"
-_HF_REPO = "lj1995/GPT-SoVITS"
 
 
 def _detect_version(pretrained_path: str) -> str:
-    """SoVITS 체크포인트 파일 크기로 모델 버전을 감지한다."""
     size = os.path.getsize(pretrained_path)
     if size < 82978 * 1024:
         return "v1"
@@ -80,13 +69,8 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     args = _parse_args()
 
-    # SoVITS pretrained 모델 자동 다운로드
-    ensure_file(
-        args.pretrained_s2g,
-        _HF_REPO,
-        filename=os.path.basename(args.pretrained_s2g),
-        subfolder="gsv-v2final-pretrained",
-    )
+    if args.pretrained_s2g == _DEFAULT_PRETRAINED_S2G:
+        ensure_pretrained(_CODEC)
 
     version = _detect_version(args.pretrained_s2g)
     is_half = (not args.no_half) and torch.cuda.is_available()
@@ -136,7 +120,6 @@ def main() -> None:
         semantic = " ".join([str(i) for i in codes[0, 0, :].tolist()])
         lines.append("%s\t%s" % (wav_name, semantic))
 
-    # 입력 파일 읽기 + 상태 필터링 + 파티셔닝
     with open(args.inp_text, "r", encoding="utf8") as f:
         lines = f.read().strip("\n").split("\n")
 

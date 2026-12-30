@@ -13,7 +13,7 @@ from loguru import logger
 
 _VERSION_TO_BYTE = {
     "v3": b"02",
-    "v4": b"07",
+    "v4": b"F4",
     "v2Pro": b"05",
     "v2ProPlus": b"06",
 }

@@ -22,6 +22,8 @@ dependencies = [
     "torchmetrics>=1.9",
     "einops",
     "x_transformers",
+    "peft>=0.22",
+    "matplotlib>=3.10.8",
     "soundfile",
     "av>=17,<18",
     "ffmpeg-python",
@@ -49,12 +51,9 @@ training = [
     "torchcodec>=1.0",
     "pandas>=3.0",
     "tensorboard",
-    "matplotlib>=3.10.8",
-    "peft>=0.22",
 ]
 voice-checker = [
     "scikit-learn",
-    "matplotlib>=3.10.8",
 ]
 
 [build-system]

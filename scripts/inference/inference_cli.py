@@ -1,40 +1,21 @@
-"""GPT-SoVITS CLI 추론.
-
-TTS_infer_pack.TTS를 직접 사용하여 텍스트 → 음성 합성을 수행한다.
-gradio 의존성 없이 독립 실행 가능.
-
-사용 예 (--voice-dir):
-  uv run python scripts/inference/inference_cli.py \
-    --voice-dir data/voice/lunabi \
-    --ref-audio data/voice/lunabi/step1/03_vocal/sample.flac \
-    --ref-text "참조 텍스트" \
-    --text "합성할 텍스트"
-
-사용 예 (수동 지정):
-  uv run python scripts/inference/inference_cli.py \
-    --gpt-weights model.ckpt --sovits-weights model.pth \
-    --ref-audio ref.wav --ref-text "참조 텍스트" \
-    --text "합성할 텍스트" --output result.wav
-"""
 from __future__ import annotations
 
 import argparse
 import os
 import sys
 
-# -- 경로 부트스트랩 --
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from _bootstrap import setup_paths
 
 setup_paths()
-# ---------------------------------------------------------------
 
 import soundfile as sf
 import yaml
 from loguru import logger
 
 from GPT_SoVITS.TTS_infer_pack.TTS import TTS, TTS_Config
-from src.config.config import find_latest_weight
+from src.config.config import find_latest_weight, with_detected_device
+from tools.model_versions import MODEL_VERSIONS
 
 
 def _parse_args() -> argparse.Namespace:
@@ -56,7 +37,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--output", default=None, help="출력 파일 경로 (--voice-dir 시 자동 설정)")
     parser.add_argument(
         "--version", default="v2Pro",
-        choices=["v2", "v3", "v4", "v2Pro", "v2ProPlus"],
+        choices=list(MODEL_VERSIONS),
         help="모델 버전 (기본: v2Pro). step3/{version}/ 하위에서 가중치를 탐색한다.",
     )
     parser.add_argument("--gpt-weights", default=None, help="GPT 가중치 경로 (--voice-dir 시 자동 탐색)")
@@ -71,7 +52,6 @@ def _parse_args() -> argparse.Namespace:
 
 
 def _resolve_voice_dir(args: argparse.Namespace) -> None:
-    """--voice-dir에서 가중치 경로와 출력 경로를 자동 설정한다."""
     voice_dir = args.voice_dir
     step3 = os.path.join(voice_dir, "step3", args.version)
 
@@ -100,7 +80,6 @@ def _resolve_voice_dir(args: argparse.Namespace) -> None:
 
 
 def _read_text(value: str) -> str:
-    """'@파일경로' 형식이면 파일 내용을 읽고, 아니면 문자열 그대로 반환."""
     if value.startswith("@") and os.path.isfile(value[1:]):
         with open(value[1:], "r", encoding="utf-8") as f:
             return f.read().strip()
@@ -122,19 +101,18 @@ def main() -> None:
     ref_text = _read_text(args.ref_text)
     target_text = _read_text(args.text)
 
-    # TTS 파이프라인 초기화
+    settings = {}
     if args.config:
         with open(args.config, encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
-        tts_config = TTS_Config(data.get("tts", {}), config_save_path=args.config)
-    else:
-        tts_config = TTS_Config()
-    tts = TTS(tts_config)
-
+            settings = (yaml.safe_load(f) or {}).get("tts") or {}
+    custom = {**TTS_Config.default_configs[args.version], **with_detected_device(settings.get("custom") or {})}
+    tts_config = TTS_Config({**settings, "custom": custom}, config_save_path=args.config)
     if args.gpt_weights:
-        tts.init_t2s_weights(args.gpt_weights)
+        tts_config.t2s_weights_path = args.gpt_weights
     if args.sovits_weights:
-        tts.init_vits_weights(args.sovits_weights)
+        tts_config.vits_weights_path = args.sovits_weights
+    logger.info("TTS device={} is_half={} version={}", tts_config.device, tts_config.is_half, args.version)
+    tts = TTS(tts_config)
 
     req = {
         "text": target_text,
@@ -150,12 +128,10 @@ def main() -> None:
         "text_split_method": args.text_split_method,
     }
 
-    # 출력 디렉토리 생성
     output_dir = os.path.dirname(args.output)
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
 
-    # 합성 실행
     logger.info("합성 시작: \"{}\"", target_text[:50] + "..." if len(target_text) > 50 else target_text)
     for audio in tts.synthesize(req):
         sf.write(args.output, audio.samples, audio.sample_rate)

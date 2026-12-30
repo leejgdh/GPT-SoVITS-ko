@@ -7,7 +7,7 @@
 import os
 import json
 from pathlib import Path
-from typing import Optional, Union, Dict
+from typing import Union
 
 import torch
 import torch.nn as nn
@@ -29,18 +29,6 @@ def load_hparams_from_json(path) -> AttrDict:
 
 
 class AMPBlock1(torch.nn.Module):
-    """
-    AMPBlock applies Snake / SnakeBeta activation functions with trainable parameters that control periodicity, defined for each layer.
-    AMPBlock1 has additional self.convs2 that contains additional Conv1d layers with a fixed dilation=1 followed by each layer in self.convs1
-
-    Args:
-        h (AttrDict): Hyperparameters.
-        channels (int): Number of convolution channels.
-        kernel_size (int): Size of the convolution kernel. Default is 3.
-        dilation (tuple): Dilation rates for the convolutions. Each dilation layer has two convolutions. Default is (1, 3, 5).
-        activation (str): Activation function type. Should be either 'snake' or 'snakebeta'. Default is None.
-    """
-
     def __init__(
         self,
         h: AttrDict,
@@ -87,9 +75,8 @@ class AMPBlock1(torch.nn.Module):
         )
         self.convs2.apply(init_weights)
 
-        self.num_layers = len(self.convs1) + len(self.convs2)  # Total number of conv layers
+        self.num_layers = len(self.convs1) + len(self.convs2)
 
-        # Select which Activation1d, lazy-load cuda version to ensure backward compatibility
         if self.h.get("use_cuda_kernel", False):
             from .alias_free_activation.cuda.activation1d import (
                 Activation1d as CudaActivation1d,
@@ -99,7 +86,6 @@ class AMPBlock1(torch.nn.Module):
         else:
             Activation1d = TorchActivation1d
 
-        # Activation functions
         if activation == "snake":
             self.activations = nn.ModuleList(
                 [
@@ -138,18 +124,6 @@ class AMPBlock1(torch.nn.Module):
 
 
 class AMPBlock2(torch.nn.Module):
-    """
-    AMPBlock applies Snake / SnakeBeta activation functions with trainable parameters that control periodicity, defined for each layer.
-    Unlike AMPBlock1, AMPBlock2 does not contain extra Conv1d layers with fixed dilation=1
-
-    Args:
-        h (AttrDict): Hyperparameters.
-        channels (int): Number of convolution channels.
-        kernel_size (int): Size of the convolution kernel. Default is 3.
-        dilation (tuple): Dilation rates for the convolutions. Each dilation layer has two convolutions. Default is (1, 3, 5).
-        activation (str): Activation function type. Should be either 'snake' or 'snakebeta'. Default is None.
-    """
-
     def __init__(
         self,
         h: AttrDict,
@@ -179,9 +153,8 @@ class AMPBlock2(torch.nn.Module):
         )
         self.convs.apply(init_weights)
 
-        self.num_layers = len(self.convs)  # Total number of conv layers
+        self.num_layers = len(self.convs)
 
-        # Select which Activation1d, lazy-load cuda version to ensure backward compatibility
         if self.h.get("use_cuda_kernel", False):
             from .alias_free_activation.cuda.activation1d import (
                 Activation1d as CudaActivation1d,
@@ -191,7 +164,6 @@ class AMPBlock2(torch.nn.Module):
         else:
             Activation1d = TorchActivation1d
 
-        # Activation functions
         if activation == "snake":
             self.activations = nn.ModuleList(
                 [
@@ -226,32 +198,12 @@ class AMPBlock2(torch.nn.Module):
 class BigVGAN(
     torch.nn.Module,
     PyTorchModelHubMixin,
-    # library_name="bigvgan",
-    # repo_url="https://github.com/NVIDIA/BigVGAN",
-    # docs_url="https://github.com/NVIDIA/BigVGAN/blob/main/README.md",
-    # pipeline_tag="audio-to-audio",
-    # license="mit",
-    # tags=["neural-vocoder", "audio-generation", "arxiv:2206.04658"],
 ):
-    """
-    BigVGAN is a neural vocoder model that applies anti-aliased periodic activation for residual blocks (resblocks).
-    New in BigVGAN-v2: it can optionally use optimized CUDA kernels for AMP (anti-aliased multi-periodicity) blocks.
-
-    Args:
-        h (AttrDict): Hyperparameters.
-        use_cuda_kernel (bool): If set to True, loads optimized CUDA kernels for AMP. This should be used for inference only, as training is not supported with CUDA kernels.
-
-    Note:
-        - The `use_cuda_kernel` parameter should be used for inference only, as training with CUDA kernels is not supported.
-        - Ensure that the activation function is correctly specified in the hyperparameters (h.activation).
-    """
-
     def __init__(self, h: AttrDict, use_cuda_kernel: bool = False):
         super().__init__()
         self.h = h
         self.h["use_cuda_kernel"] = use_cuda_kernel
 
-        # Select which Activation1d, lazy-load cuda version to ensure backward compatibility
         if self.h.get("use_cuda_kernel", False):
             from .alias_free_activation.cuda.activation1d import (
                 Activation1d as CudaActivation1d,
@@ -264,10 +216,8 @@ class BigVGAN(
         self.num_kernels = len(h.resblock_kernel_sizes)
         self.num_upsamples = len(h.upsample_rates)
 
-        # Pre-conv
         self.conv_pre = weight_norm(Conv1d(h.num_mels, h.upsample_initial_channel, 7, 1, padding=3))
 
-        # Define which AMPBlock to use. BigVGAN uses AMPBlock1 as default
         if h.resblock == "1":
             resblock_class = AMPBlock1
         elif h.resblock == "2":
@@ -275,7 +225,6 @@ class BigVGAN(
         else:
             raise ValueError(f"Incorrect resblock class specified in hyperparameters. Got {h.resblock}")
 
-        # Transposed conv-based upsamplers. does not apply anti-aliasing
         self.ups = nn.ModuleList()
         for i, (u, k) in enumerate(zip(h.upsample_rates, h.upsample_kernel_sizes)):
             self.ups.append(
@@ -294,14 +243,12 @@ class BigVGAN(
                 )
             )
 
-        # Residual blocks using anti-aliased multi-periodicity composition modules (AMP)
         self.resblocks = nn.ModuleList()
         for i in range(len(self.ups)):
             ch = h.upsample_initial_channel // (2 ** (i + 1))
             for j, (k, d) in enumerate(zip(h.resblock_kernel_sizes, h.resblock_dilation_sizes)):
                 self.resblocks.append(resblock_class(h, ch, k, d, activation=h.activation))
 
-        # Post-conv
         activation_post = (
             activations.Snake(ch, alpha_logscale=h.snake_logscale)
             if h.activation == "snake"
@@ -314,27 +261,21 @@ class BigVGAN(
 
         self.activation_post = Activation1d(activation=activation_post)
 
-        # Whether to use bias for the final conv_post. Default to True for backward compatibility
         self.use_bias_at_final = h.get("use_bias_at_final", True)
         self.conv_post = weight_norm(Conv1d(ch, 1, 7, 1, padding=3, bias=self.use_bias_at_final))
 
-        # Weight initialization
         for i in range(len(self.ups)):
             self.ups[i].apply(init_weights)
         self.conv_post.apply(init_weights)
 
-        # Final tanh activation. Defaults to True for backward compatibility
         self.use_tanh_at_final = h.get("use_tanh_at_final", True)
 
     def forward(self, x):
-        # Pre-conv
         x = self.conv_pre(x)
 
         for i in range(self.num_upsamples):
-            # Upsampling
             for i_up in range(len(self.ups[i])):
                 x = self.ups[i][i_up](x)
-            # AMP blocks
             xs = None
             for j in range(self.num_kernels):
                 if xs is None:
@@ -343,20 +284,17 @@ class BigVGAN(
                     xs += self.resblocks[i * self.num_kernels + j](x)
             x = xs / self.num_kernels
 
-        # Post-conv
         x = self.activation_post(x)
         x = self.conv_post(x)
-        # Final tanh activation
         if self.use_tanh_at_final:
             x = torch.tanh(x)
         else:
-            x = torch.clamp(x, min=-1.0, max=1.0)  # Bound the output to [-1, 1]
+            x = torch.clamp(x, min=-1.0, max=1.0)
 
         return x
 
     def remove_weight_norm(self):
         try:
-            # print("Removing weight norm...")
             for l in self.ups:
                 for l_i in l:
                     remove_weight_norm(l_i)
@@ -368,10 +306,7 @@ class BigVGAN(
             print("[INFO] Model already removed weight norm. Skipping!")
             pass
 
-    # Additional methods for huggingface_hub support
     def _save_pretrained(self, save_directory: Path) -> None:
-        """Save weights and config.json from a Pytorch model to a local directory."""
-
         model_path = save_directory / "bigvgan_generator.pt"
         torch.save({"generator": self.state_dict()}, model_path)
 
@@ -387,20 +322,14 @@ class BigVGAN(
         revision: str,
         cache_dir: str,
         force_download: bool,
-        proxies: Optional[Dict],
-        resume_download: bool,
         local_files_only: bool,
         token: Union[str, bool, None],
-        map_location: str = "cpu",  # Additional argument
-        strict: bool = False,  # Additional argument
+        map_location: str = "cpu",
+        strict: bool = False,
         use_cuda_kernel: bool = False,
         **model_kwargs,
     ):
-        """Load Pytorch pretrained weights and return the loaded model."""
-
-        # Download and load hyperparameters (h) used by BigVGAN
         if os.path.isdir(model_id):
-            # print("Loading config.json from local directory")
             config_file = os.path.join(model_id, "config.json")
         else:
             config_file = hf_hub_download(
@@ -409,14 +338,11 @@ class BigVGAN(
                 revision=revision,
                 cache_dir=cache_dir,
                 force_download=force_download,
-                proxies=proxies,
-                resume_download=resume_download,
                 token=token,
                 local_files_only=local_files_only,
             )
         h = load_hparams_from_json(config_file)
 
-        # instantiate BigVGAN using h
         if use_cuda_kernel:
             print(
                 "[WARNING] You have specified use_cuda_kernel=True during BigVGAN.from_pretrained(). Only inference is supported (training is not implemented)!"
@@ -429,20 +355,15 @@ class BigVGAN(
             )
         model = cls(h, use_cuda_kernel=use_cuda_kernel)
 
-        # Download and load pretrained generator weight
         if os.path.isdir(model_id):
-            # print("Loading weights from local directory")
             model_file = os.path.join(model_id, "bigvgan_generator.pt")
         else:
-            # print(f"Loading weights from {model_id}")
             model_file = hf_hub_download(
                 repo_id=model_id,
                 filename="bigvgan_generator.pt",
                 revision=revision,
                 cache_dir=cache_dir,
                 force_download=force_download,
-                proxies=proxies,
-                resume_download=resume_download,
                 token=token,
                 local_files_only=local_files_only,
             )

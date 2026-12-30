@@ -1,12 +1,3 @@
-# -*- coding: utf-8 -*-
-"""화자 임베딩 추출 (전처리 2단계-b).
-
-ERes2NetV2 모델을 사용하여 32kHz 오디오에서
-화자 임베딩(20480차원)을 추출한다.
-
-출력:
-  - {opt_dir}/04_sv/{wav_name}.pt  (화자 임베딩)
-"""
 from __future__ import annotations
 
 import argparse
@@ -18,12 +9,10 @@ from time import time
 
 from loguru import logger
 
-# -- 경로 부트스트랩 --
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from _bootstrap import filter_label_lines, parse_label_line, setup_paths
 
 setup_paths()
-# ---------------------------------------------------------------
 
 import kaldi as Kaldi
 import torch
@@ -31,12 +20,13 @@ import torchaudio
 from ERes2NetV2 import ERes2NetV2
 
 from tools.utils.audio import clean_path
+from tools.utils.download import ensure_pretrained, pretrained_path
 
-_DEFAULT_SV_PATH = "GPT_SoVITS/pretrained_models/sv/pretrained_eres2netv2w24s4ep4.ckpt"
+_SV_MODEL = "sv/pretrained_eres2netv2w24s4ep4.ckpt"
+_DEFAULT_SV_PATH = pretrained_path(_SV_MODEL)
 
 
 def _save_tensor(tensor: torch.Tensor, path: str, i_part: int) -> None:
-    """torch.save가 비ASCII 경로를 지원하지 않는 문제 우회."""
     dir_ = os.path.dirname(path)
     name = os.path.basename(path)
     tmp_path = "%s%s.pth" % (time(), i_part)
@@ -45,8 +35,6 @@ def _save_tensor(tensor: torch.Tensor, path: str, i_part: int) -> None:
 
 
 class SpeakerEmbeddingExtractor:
-    """ERes2NetV2 기반 화자 임베딩 추출기."""
-
     def __init__(self, sv_model_path: str, device: str, is_half: bool) -> None:
         pretrained_state = torch.load(sv_model_path, map_location="cpu")
         embedding_model = ERes2NetV2(baseWidth=24, scale=4, expansion=4)
@@ -61,7 +49,6 @@ class SpeakerEmbeddingExtractor:
         self.is_half = is_half
 
     def compute_embedding(self, wav: torch.Tensor) -> torch.Tensor:
-        """(1, x) 형태의 32kHz 오디오에서 화자 임베딩을 추출한다."""
         with torch.no_grad():
             wav = self.resampler(wav)
             if self.is_half:
@@ -107,13 +94,8 @@ def main() -> None:
     os.makedirs(wav32dir, exist_ok=True)
 
     if not os.path.exists(args.sv_path):
-        from tools.utils.download import ensure_file
         logger.info("ERes2NetV2 모델 다운로드 중...")
-        ensure_file(
-            local_path=args.sv_path,
-            repo_id="lj1995/GPT-SoVITS",
-            filename="sv/pretrained_eres2netv2w24s4ep4.ckpt",
-        )
+        ensure_pretrained(_SV_MODEL)
         if not os.path.exists(args.sv_path):
             raise FileNotFoundError(f"ERes2NetV2 모델 다운로드 실패: {args.sv_path}")
 
@@ -128,7 +110,6 @@ def main() -> None:
         emb = extractor.compute_embedding(wav32k).cpu()
         _save_tensor(emb, sv_path, args.i_part)
 
-    # 입력 파일 읽기 + 상태 필터링 + 파티셔닝
     with open(args.inp_text, "r", encoding="utf8") as f:
         lines = f.read().strip("\n").split("\n")
 

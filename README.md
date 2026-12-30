@@ -117,6 +117,7 @@ uv run python main.py pipeline \
 | s1v3.ckpt (GPT base) | HuggingFace | step3-train-gpt |
 | s2G v2Pro / v2 / v3 / v4 | HuggingFace | step3-train-sovits |
 | s2D discriminator | HuggingFace | step3-train-sovits |
+| vocoder (`v3` · `v4` · `v5`) | HuggingFace | 추론 |
 | klue-roberta-large (한국어 BERT) | HuggingFace | step2-bert, 추론 |
 | fast_langdetect lid.176.bin | HF (라이브러리 내장) | 추론 (언어 감지) |
 
@@ -271,8 +272,9 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 | `speed` | float | - | 0.25 ~ 4.0, 기본 1.0 |
 | `stream_format` | string | - | `audio`(기본, 완성된 본문 한 번) / `sse` (`speech.audio.delta` · `speech.audio.done` 이벤트) |
 | `emotion` | string | - | 확장. 말투를 가져올 voice 의 감정 프리셋 (기본: `default`) |
-| `style_voice` | string | - | 확장. 말투를 가져올 Voice Profile 이름 (기본: `voice` 와 같음). `voice` 와 `version` 이 같아야 하고 `v3` · `v4` 는 지원하지 않음 |
-| `word_timestamps` | bool | - | 확장. 단어별 시작 · 끝 시각을 `speech.audio.words` 이벤트로 함께 받음 (기본: `false`). `stream_format` 이 `sse` 일 때만 쓸 수 있고 `v3` · `v4` 는 지원하지 않음 |
+| `style_voice` | string | - | 확장. 말투를 가져올 Voice Profile 이름 (기본: `voice` 와 같음). `voice` 와 `version` 이 같아야 하고 `v3` · `v4` · `v5dev` · `v5turbo` 는 지원하지 않음 |
+| `word_timestamps` | bool | - | 확장. 단어별 시작 · 끝 시각을 `speech.audio.words` 이벤트로 함께 받음 (기본: `false`). `stream_format` 이 `sse` 일 때만 쓸 수 있고 `v3` · `v4` · `v5dev` · `v5turbo` 는 지원하지 않음 |
+| `sample_steps` | int | - | 확장. `v3` · `v4` · `v5dev` · `v5turbo` 의 합성 step 수. 보내지 않으면 버전별 기본값 (`v5turbo` 4, 나머지 32) |
 | `text_lang` | string | - | 확장. `ko` / `ja` / `en` / `auto` (기본: `ko`) |
 | `seed` · `temperature` · `top_k` 등 | | - | 확장. 합성 파라미터 (Swagger 참조) |
 
@@ -346,7 +348,10 @@ emotions:
 | `v2` | VITS | 한국어 기본 |
 | **`v2Pro`** | VITS + SV | v2 비용으로 v3급 유사도 (권장) |
 | `v2ProPlus` | VITS + SV (확장) | v2Pro 의 더 큰 모델 |
-| `v3` / `v4` | CFM / DiT | 감정 표현 우수, 더 무거움 |
+| `v3` | CFM / DiT | 24kHz. 감정 표현 우수, 더 무거움 |
+| `v4` | CFM / DiT | 48kHz. 감정 표현 우수, 더 무거움 |
+| `v5turbo` | CFM / DiT | 48kHz. 4 step 으로 합성 |
+| `v5dev` | CFM / DiT | 48kHz. 32 step 으로 합성, 가장 무거움 |
 
 `--version v2Pro` 가 가장 균형 잡힘. `v3` 의 `super_sampling`(24k→48k) 은 모델 source 와 가중치가 repository 에 없어 적용되지 않음.
 
@@ -404,7 +409,7 @@ uv run hf download klue/roberta-large \
 
 ## 자주 막히는 곳
 
-- **`ModuleNotFoundError: faster_whisper / peft / voice_isolation`**: `uv sync --extra training --extra voice-checker` 가 누락됐습니다.
+- **`ModuleNotFoundError: faster_whisper / voice_isolation`**: `uv sync --extra training --extra voice-checker` 가 누락됐습니다.
 - **추론 컨테이너에서 학습 명령 거부됨**: 정상 동작. `gpt-sovits-ko:train` 이미지로 실행하세요.
 - **첫 step1 이 매우 느림**: 자동 다운로드 (Voice Isolator/Whisper) 중. 두 번째부터는 빠릅니다.
 - **slice 가 `LeftoverSlicesError` 로 멈춤**: `step1/03_vocal/` 에 같은 원본을 다르게 자른 이전 조각이 남아 있음. 이전 조각을 지우거나 옮긴 뒤 다시 실행하세요.

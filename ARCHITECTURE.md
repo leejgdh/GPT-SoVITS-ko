@@ -24,6 +24,7 @@
 | `src/server/speech/` | 합성 응답의 encoding · 스트리밍 event · 오류 형식 |
 | `src/atomic_file.py` | 임시 file 에 쓴 뒤 원본과 교체 |
 | `src/voices/` | voice 작업 folder, 라벨 목록, 음질 라벨, voice 점유 관리, 합성에 쓰는 가중치 등록 · 정리 |
+| `tools/model_versions.py` | 지원하는 model version 의 표 |
 | `scripts/` | 단계별 실행 script (`data_preparation` · `preprocessing` · `training` · `inference` · `export`) |
 | `tools/audio/` | 목소리 분리 engine(`voice_isolator.py`), 음성 읽기 · 자르기 |
 | `tools/training/` | 학습 설정 생성, GPT 가중치 선택, 학습 공통 code |
@@ -70,6 +71,19 @@ flowchart TB
 ```
 
 voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있음.
+
+## Model version
+
+버전별 사전 학습 가중치, 가중치 file 의 식별 번호, 합성 설정은 `tools/model_versions.py` 의 `MODEL_VERSIONS` 에만 둠.
+
+| 구분 | 버전 | 음성을 만드는 위치 |
+|---|---|---|
+| VITS | `v2` · `v2Pro` · `v2ProPlus` | `GPT_SoVITS/TTS_infer_pack/TTS.py` |
+| flow matching | `v3` · `v4` · `v5dev` · `v5turbo` | `GPT_SoVITS/TTS_infer_pack/flow_synthesis.py` |
+
+- flow matching 버전은 mel 을 만든 뒤 vocoder 로 음성을 만듦. `v3` 는 BigVGAN, 나머지는 48kHz HiFi-GAN 임
+- `v5dev` · `v5turbo` 는 직전 조각의 끝부분을 다음 조각의 참조에 이어 붙이고, 여러 조각을 한 번에 묶어 합성하지 않음
+- LoRA 가중치는 `GPT_SoVITS/module/lora.py` 로 기본 가중치에 합쳐서 load 함
 
 ## voice 점유
 
@@ -131,7 +145,7 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 | `voice` | SoVITS 가중치, 같은 이름의 감정 또는 `default` 참조 음성 | 음색, 음량, 음높이 |
 
 - `src/server/context.py` 가 두 선택을 비교해 바뀐 쪽의 가중치만 다시 올림
-- 두 voice 의 `version` 이 같아야 하고, 참조 음성의 전사와 음색을 한 묶음으로 쓰는 `v3` · `v4` 는 지원하지 않음
+- 두 voice 의 `version` 이 같아야 하고, 참조 음성의 전사와 음색을 한 묶음으로 쓰는 flow matching 버전은 지원하지 않음
 
 ## 참조 음성
 

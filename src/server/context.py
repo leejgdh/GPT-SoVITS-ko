@@ -66,16 +66,12 @@ class ServiceContext:
 
     def _configure_tts(self) -> None:
         from GPT_SoVITS.TTS_infer_pack.TTS import TTS_Config
-        from src.config.config import detect_device, detect_half
+        from src.config.config import with_detected_device
 
         tts_dict = dict(self.config.tts) if isinstance(self.config.tts, dict) else {}
-        user_custom = dict(tts_dict.get("custom", {}))
-        custom = {**TTS_Config.default_configs["v2Pro"], **user_custom}
-        if "device" not in user_custom:
-            custom["device"] = str(detect_device())
-        if "is_half" not in user_custom:
-            custom["is_half"] = detect_half()
-        tts_dict["custom"] = custom
+        tts_dict["custom"] = {
+            **TTS_Config.default_configs["v2Pro"], **with_detected_device(tts_dict.get("custom", {})),
+        }
 
         try:
             self._tts_config = TTS_Config(tts_dict)

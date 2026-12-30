@@ -6,6 +6,9 @@ import shutil
 import requests
 from loguru import logger
 
+PRETRAINED_DIR = "GPT_SoVITS/pretrained_models"
+_GPT_SOVITS_REPO = "lj1995/GPT-SoVITS"
+
 
 def is_huggingface_accessible(timeout: float = 3.0) -> bool:
     try:
@@ -81,6 +84,15 @@ def ensure_file(
         raise FileNotFoundError(f"다운로드 후에도 파일을 찾을 수 없습니다: {local_path}")
 
     return local_path
+
+
+def pretrained_path(name: str) -> str:
+    return os.path.join(PRETRAINED_DIR, name)
+
+
+def ensure_pretrained(name: str) -> str:
+    subfolder, filename = os.path.split(name)
+    return ensure_file(pretrained_path(name), _GPT_SOVITS_REPO, filename=filename, subfolder=subfolder or None)
 
 
 def ensure_dir(
