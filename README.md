@@ -68,7 +68,25 @@ uv sync --extra training --extra voice-checker
 >
 > uv workspace member 로 통합된 환경에서는 워크스페이스 루트에서 `uv sync --package gpt-sovits --extra training --extra voice-checker` — 서브 디렉토리 sync 는 다른 member 를 prune 합니다.
 
-### 2. 화자 음성 준비
+### 2. 환경변수 설정
+
+```bash
+cp .env.example .env
+```
+
+`.env` 의 값을 채울것. key 가 하나라도 없으면 시작할 때 어느 key 인지 알리고 멈춤.
+
+| 변수 | 의미 | 예 |
+|---|---|---|
+| `TTS_PORT` | server port. 겹치면 `serve --port` 로 바꿈 | `8000` |
+| `TTS_VOICES_DIR` | voice 폴더의 상위 경로 | `data/voice` |
+| `TTS_JOBS_DIR` | 학습 job 의 상태와 로그를 두는 폴더 | `data/jobs` |
+| `TTS_DEFAULT_VOICE` | 시작할 때 미리 올릴 voice. 비우면 올리지 않음 | |
+| `TTS_MODEL_IDLE_UNLOAD_SECONDS` | 마지막 합성 뒤 이 시간(초)이 지나면 모델을 VRAM 에서 내림. `0` 이면 내리지 않음 | `600` |
+| `TTS_VOICE_CHECKER_MODEL` | 음성 품질 분류 모델 | `data/voice-checker/models/best_model.pth` |
+| `LOG_LEVEL` | log 단계 | `INFO` |
+
+### 3. 화자 음성 준비
 
 ```bash
 mkdir -p data/voice/{agent_id}/raw_audio
@@ -77,7 +95,7 @@ cp /path/to/recordings/*.{wav,mp3,flac} data/voice/{agent_id}/raw_audio/
 
 권장: 1~5분 분량, 16bit, 44.1kHz 이상, 한 화자만 깨끗하게 녹음.
 
-### 3. 파이프라인 실행
+### 4. 파이프라인 실행
 
 ```bash
 uv run python main.py pipeline \
@@ -85,6 +103,8 @@ uv run python main.py pipeline \
   --version v2Pro \
   --output-text "안녕하세요 테스트 합성입니다"
 ```
+
+학습이 끝난 뒤에도 검수 UI server 가 떠 있으므로 `Ctrl+C` 로 종료할것. 끝나면 바로 종료하려면 `--no-server` 를 붙일것.
 
 **첫 실행 시 자동 다운로드** (총 5~7 GB, 네트워크 따라 10~30분):
 
@@ -102,19 +122,20 @@ uv run python main.py pipeline \
 
 → **사전 다운로드 불필요**. 미리 받아두고 싶다면 [수동 사전 다운로드](#수동-사전-다운로드-선택) 참고.
 
-### 4. 합성 요청
+### 5. 합성 요청
 
 파이프라인 끝나면 `data/voice/{agent_id}/voice.yaml` 이 자동 생성됩니다. 서버 띄우고 합성:
 
 ```bash
 uv run python main.py serve &
-curl -X POST http://localhost:9880/v1/audio/speech \
+curl http://localhost:8000/health
+curl -X POST http://localhost:8000/v1/audio/speech \
   -H 'Content-Type: application/json' \
-  -d '{"model": "gpt-sovits", "voice": "{agent_id}", "input": "안녕하세요", "text_lang": "ko"}' \
+  -d '{"model": "gpt-sovits", "voice": "{agent_id}", "input": "안녕하세요", "text_lang": "ko", "response_format": "wav"}' \
   --output out.wav
 ```
 
-### 5. 학습 산출물 정리 (음질 확인 후)
+### 6. 학습 산출물 정리 (음질 확인 후)
 
 ```bash
 # 삭제 대상 미리보기
@@ -169,10 +190,10 @@ voice.yaml (available: true)
 
 ### ASR 라벨 검수 UI
 
-step1 또는 pipeline 실행 중에 백그라운드 서버가 자동으로 뜹니다:
+학습 명령을 실행하면 백그라운드 서버가 자동으로 뜸 (`--no-server` 를 붙이면 뜨지 않음):
 
 ```
-http://localhost:9880/review
+http://localhost:8000/review
 ```
 
 - 오디오 재생 + 파형
@@ -191,10 +212,10 @@ http://localhost:9880/review
 단일 Dockerfile, multi-stage `--target` 분기:
 
 ```bash
-# 추론 전용 (CUDA base, ~7 GB, training dep 없음)
+# 추론 전용 (CUDA base, ~7.5 GB, training dep 없음)
 docker build --target infer -t gpt-sovits-ko:infer .
 
-# 학습 + 추론 (CUDA cudnn-runtime, ~9 GB, 전체 dep)
+# 학습 + 추론 (CUDA cudnn-runtime, ~11 GB, 전체 dep)
 docker build --target train -t gpt-sovits-ko:train .
 ```
 
@@ -202,10 +223,10 @@ docker build --target train -t gpt-sovits-ko:train .
 
 ### 실행
 
-`pretrained_models` / `data` / `logs` 는 bind mount — 이미지 stateless:
+`pretrained_models` / `data` / `logs` 는 bind mount — 이미지 stateless. `.env` 는 image 에 들어가지 않으므로 `--env-file` 로 넘길것. container port 는 `.env` 의 `TTS_PORT` 와 맞출것:
 
 ```bash
-docker run -d --gpus all -p 9880:14983 \
+docker run -d --gpus all --env-file .env -p 8000:8000 \
   -v $PWD/data:/app/module-services/tts-service/GPT-SoVITS-ko/data \
   -v $PWD/GPT_SoVITS/pretrained_models:/app/module-services/tts-service/GPT-SoVITS-ko/GPT_SoVITS/pretrained_models \
   -v $PWD/logs:/app/module-services/tts-service/GPT-SoVITS-ko/logs \
@@ -224,11 +245,11 @@ docker run -d --gpus all -p 9880:14983 \
 ### 학습은 train 이미지에서
 
 ```bash
-docker run --rm --gpus all \
+docker run --rm --gpus all --env-file .env \
   -v $PWD/data:/app/module-services/tts-service/GPT-SoVITS-ko/data \
   -v $PWD/GPT_SoVITS/pretrained_models:/app/module-services/tts-service/GPT-SoVITS-ko/GPT_SoVITS/pretrained_models \
   gpt-sovits-ko:train \
-  python main.py pipeline --voice-dir data/voice/{agent_id} --version v2Pro --output-text "테스트"
+  python main.py pipeline --voice-dir data/voice/{agent_id} --version v2Pro --output-text "테스트" --no-server
 ```
 
 호스트와 컨테이너의 monorepo 경로를 동일하게 맞췄기 때문에 bind mount 가 1:1.
@@ -290,7 +311,7 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 
 대기 · 실행 중인 job 이 있는 voice 의 자료를 바꾸거나, 자료를 바꾸는 중인 voice 에 job 을 등록하면 `409` 를 돌려줌. `DELETE /voices` 는 `200` 으로 답하고 지우지 못한 voice 를 `failed` 에 담음.
 
-자세한 스키마는 서버 실행 후 `http://localhost:9880/docs` (Swagger).
+자세한 스키마는 서버 실행 후 `http://localhost:8000/swagger` (Swagger).
 
 ---
 
@@ -327,33 +348,26 @@ emotions:
 | `v2ProPlus` | VITS + SV (확장) | v2Pro 의 더 큰 모델 |
 | `v3` / `v4` | CFM / DiT | 감정 표현 우수, 더 무거움 |
 
-`--version v2Pro` 가 가장 균형 잡힘. v3/v4 는 super_res (24k→48k) 가 함께 사용됩니다.
+`--version v2Pro` 가 가장 균형 잡힘. `v3` 의 `super_sampling`(24k→48k) 은 모델 source 와 가중치가 repository 에 없어 적용되지 않음.
 
 ---
 
 ## 설정
 
-`config.yaml` 의 주요 키 (전체는 `src/config/config.py` 참조):
+`config.yaml` 이 `.env` 의 값을 `${VAR}` 로 읽음. 환경마다 다른 값은 `.env` 에, 나머지는 `config.yaml` 에 둠. `.env` 의 key 는 [환경변수 설정](#2-환경변수-설정) 참고.
 
-```yaml
-service:
-  host: 0.0.0.0
-  port: 14983
-  voices_dir: data/voice          # voice 디렉토리 root
+| `config.yaml` key | 내용 |
+|---|---|
+| `service.host` · `service.port` | server 주소 · port |
+| `tts.custom` | device · fp16 고정 (선택). 없으면 실행 환경에서 감지 |
+| `voice_checker` | 음성 품질 분류 (선택). 쓰지 않으면 섹션 전체를 뺌 |
 
-voice_checker:                     # 선택 — CNN 품질 분류기 (학습 후 활성화)
-  inference:
-    model_path: data/voice-checker/models/best_model.pth
-```
-
-환경변수:
+`.env` 에 두지 않는 환경변수:
 
 | 변수 | 의미 |
 |---|---|
-| `TTS_MODE` | `infer` 면 학습 명령 거부. Docker stage 가 자동 설정 |
-| `TTS_JOBS_DIR` | 파이프라인 job 의 상태와 로그를 보관하는 폴더 |
-| `TTS_MODEL_IDLE_UNLOAD_SECONDS` | 마지막 합성 이후 이 시간(초)이 지나면 모델을 VRAM 에서 내린다. `0` 이면 내리지 않는다 |
-| `TTS_SERVICE_CONFIG` | 로드된 config.yaml 절대경로 (서브프로세스에 전달용) |
+| `TTS_MODE` | `infer` 면 학습 명령 거부. Docker image 가 설정 |
+| `TTS_SERVICE_CONFIG` | 쓸 `config.yaml` 의 경로. `--config` 로 실행하면 자동 설정 |
 
 ---
 
@@ -394,7 +408,9 @@ uv run hf download klue/roberta-large \
 - **추론 컨테이너에서 학습 명령 거부됨**: 정상 동작. `gpt-sovits-ko:train` 이미지로 실행하세요.
 - **첫 step1 이 매우 느림**: 자동 다운로드 (Voice Isolator/Whisper) 중. 두 번째부터는 빠릅니다.
 - **slice 가 `LeftoverSlicesError` 로 멈춤**: `step1/03_vocal/` 에 같은 원본을 다르게 자른 이전 조각이 남아 있음. 이전 조각을 지우거나 옮긴 뒤 다시 실행하세요.
-- **`v3/v4` 추론 시 super_res 에러**: `tools/audio/super_res.py` 의 sys.path 가 `tools/audio/AP_BWE_main/` 를 찾는데 실제 위치는 `tools/AP_BWE_main/`. v3/v4 사용 안 하면 무관 (알려진 이슈).
+- **`환경변수 TTS_PORT 가 없습니다`**: `.env` 가 없거나 key 가 빠짐. `.env.example` 과 비교할것. container 는 `--env-file .env` 가 빠졌는지 확인할것.
+- **container 의 음성 인식이 `Read-only file system` 으로 멈춤**: `data/models` 에 lock file 을 씀. 읽기 전용으로 mount 하지 말것.
+- **`v3` 의 `super_sampling` 이 적용되지 않음**: `초해상도 모델 파라미터를 다운로드하지 않아` 경고가 나오고 24kHz 그대로 합성됨.
 - **uv workspace 환경에서 다른 member 가 깨짐**: 서브디렉토리에서 sync 시 prune 발생. 워크스페이스 통합 환경에서는 루트에서 `--package gpt-sovits` 명시.
 
 ---
