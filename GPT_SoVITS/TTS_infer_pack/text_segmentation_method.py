@@ -1,5 +1,5 @@
 import re
-from typing import Callable
+from collections.abc import Callable, Collection
 
 punctuation = set(["!", "?", "…", ",", ".", "-", " "])
 METHODS = dict()
@@ -40,27 +40,42 @@ splits = {
     "…",
 }
 
+_CLAUSE_MARKS = frozenset({",", ".", ";", "?", "!", "、", "，", "。", "？", "！", "：", "…"})
+_GROUPED_NUMBER = re.compile(r"(?<!\d)\d{1,3}(?:,\d{3})+(?!\d)")
+_MARK_BETWEEN_DIGITS = re.compile(r"(?<=\d)[.:](?=\d)")
+
+
+def _marks_in_numbers(text: str) -> set[int]:
+    positions = {match.start() for match in _MARK_BETWEEN_DIGITS.finditer(text)}
+    for number in _GROUPED_NUMBER.finditer(text):
+        positions.update(i for i in range(number.start(), number.end()) if text[i] == ",")
+    return positions
+
+
+def split_after_marks(text: str, marks: Collection[str]) -> list[str]:
+    in_numbers = _marks_in_numbers(text)
+    pieces = []
+    start = 0
+    for i, char in enumerate(text):
+        if char in marks and i not in in_numbers:
+            pieces.append(text[start : i + 1])
+            start = i + 1
+    if start < len(text):
+        pieces.append(text[start:])
+    return pieces
+
 
 def split_big_text(text, max_len=510):
-    # 전각 및 반각 구두점 정의
-    punctuation = "".join(splits)
-
-    # 텍스트 분할
-    segments = re.split("([" + punctuation + "])", text)
-
-    # 결과 리스트 및 현재 세그먼트 초기화
     result = []
     current_segment = ""
 
-    for segment in segments:
-        # 현재 세그먼트에 새 세그먼트를 더하면 max_len 초과 시, 현재 세그먼트를 결과에 추가하고 초기화
+    for segment in split_after_marks(text, splits):
         if len(current_segment + segment) > max_len:
             result.append(current_segment)
             current_segment = segment
         else:
             current_segment += segment
 
-    # 마지막 세그먼트를 결과 리스트에 추가
     if current_segment:
         result.append(current_segment)
 
@@ -71,22 +86,9 @@ def split(todo_text):
     todo_text = todo_text.replace("……", "。").replace("——", "，")
     if todo_text[-1] not in splits:
         todo_text += "。"
-    i_split_head = i_split_tail = 0
-    len_text = len(todo_text)
-    todo_texts = []
-    while 1:
-        if i_split_head >= len_text:
-            break  # 끝에는 반드시 구두점이 있으므로 바로 종료, 마지막 단락은 이전에 추가됨
-        if todo_text[i_split_head] in splits:
-            i_split_head += 1
-            todo_texts.append(todo_text[i_split_tail:i_split_head])
-            i_split_tail = i_split_head
-        else:
-            i_split_head += 1
-    return todo_texts
+    return split_after_marks(todo_text, splits)
 
 
-# 자르지 않음
 @register_method("cut0")
 def cut0(inp):
     if not set(inp).issubset(punctuation):
@@ -95,7 +97,6 @@ def cut0(inp):
         return "/n"
 
 
-# 4문장씩 묶어 자르기
 @register_method("cut1")
 def cut1(inp):
     inp = inp.strip("\n")
@@ -112,7 +113,6 @@ def cut1(inp):
     return "\n".join(opts)
 
 
-# 50자씩 묶어 자르기
 @register_method("cut2")
 def cut2(inp):
     inp = inp.strip("\n")
@@ -131,15 +131,13 @@ def cut2(inp):
             tmp_str = ""
     if tmp_str != "":
         opts.append(tmp_str)
-    # print(opts)
-    if len(opts) > 1 and len(opts[-1]) < 50:  ## 마지막 항목이 너무 짧으면 이전 항목과 합침
+    if len(opts) > 1 and len(opts[-1]) < 50:
         opts[-2] = opts[-2] + opts[-1]
         opts = opts[:-1]
     opts = [item for item in opts if not set(item).issubset(punctuation)]
     return "\n".join(opts)
 
 
-# 마침표(。)로 자르기
 @register_method("cut3")
 def cut3(inp):
     inp = inp.strip("\n")
@@ -148,7 +146,6 @@ def cut3(inp):
     return "\n".join(opts)
 
 
-# 마침표(.)로 자르기
 @register_method("cut4")
 def cut4(inp):
     inp = inp.strip("\n")
@@ -157,28 +154,8 @@ def cut4(inp):
     return "\n".join(opts)
 
 
-# 구두점으로 자르기
-# contributed by https://github.com/AI-Hobbyist/GPT-SoVITS/blob/main/GPT_SoVITS/inference_webui.py
 @register_method("cut5")
 def cut5(inp):
     inp = inp.strip("\n")
-    punds = {",", ".", ";", "?", "!", "、", "，", "。", "？", "！", ";", "：", "…"}
-    mergeitems = []
-    items = []
-
-    for i, char in enumerate(inp):
-        if char in punds:
-            if char == "." and i > 0 and i < len(inp) - 1 and inp[i - 1].isdigit() and inp[i + 1].isdigit():
-                items.append(char)
-            else:
-                items.append(char)
-                mergeitems.append("".join(items))
-                items = []
-        else:
-            items.append(char)
-
-    if items:
-        mergeitems.append("".join(items))
-
-    opt = [item for item in mergeitems if not set(item).issubset(punds)]
+    opt = [item for item in split_after_marks(inp, _CLAUSE_MARKS) if not set(item).issubset(_CLAUSE_MARKS)]
     return "\n".join(opt)

@@ -132,19 +132,14 @@ def _clean_step_dir(voice_dir: str, step: str, version: str, label: str) -> None
         shutil.rmtree(step_dir)
 
 
-def run_denoise(voice_dir: str) -> None:
-    _run([sys.executable, "scripts/data_preparation/denoise.py",
-          "--voice-dir", voice_dir], "denoise")
+def run_isolate(voice_dir: str) -> None:
+    _run([sys.executable, "scripts/data_preparation/isolate_voice.py",
+          "--voice-dir", voice_dir], "isolate")
 
 
 def run_slice(voice_dir: str) -> None:
     _run([sys.executable, "scripts/data_preparation/slice_audio.py",
           "--voice-dir", voice_dir], "slice")
-
-
-def run_uvr5(voice_dir: str) -> None:
-    _run([sys.executable, "scripts/data_preparation/uvr5_separate.py",
-          "--voice-dir", voice_dir], "uvr5")
 
 
 def run_asr(voice_dir: str) -> None:
@@ -272,9 +267,8 @@ def run_train_sovits(
 
 def run_step1(voice_dir: str, config_path: str = "config.yaml") -> None:
     ensure_voice_yaml(voice_dir)
-    run_denoise(voice_dir)
+    run_isolate(voice_dir)
     run_slice(voice_dir)
-    run_uvr5(voice_dir)
     run_asr(voice_dir)
     run_classify(voice_dir, config_path)
 
@@ -333,19 +327,14 @@ def _log_step(name: str, args: argparse.Namespace):
     setup_logger(name, level="DEBUG" if args.verbose else "INFO")
 
 
-def cmd_denoise(args: argparse.Namespace) -> None:
-    _log_step("denoise", args)
-    run_denoise(args.voice_dir)
+def cmd_isolate(args: argparse.Namespace) -> None:
+    _log_step("isolate", args)
+    run_isolate(args.voice_dir)
 
 
 def cmd_slice(args: argparse.Namespace) -> None:
     _log_step("slice", args)
     run_slice(args.voice_dir)
-
-
-def cmd_uvr5(args: argparse.Namespace) -> None:
-    _log_step("uvr5", args)
-    run_uvr5(args.voice_dir)
 
 
 def cmd_asr(args: argparse.Namespace) -> None:

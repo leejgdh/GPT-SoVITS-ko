@@ -42,21 +42,15 @@ dependencies = [
 [project.optional-dependencies]
 training = [
     "faster-whisper",
+    "inworld-voice-isolation==1.5.0",
     "ctranslate2>=4.9",
-    "funasr>=1.4",
     "modelscope>=1.40",
-    "addict",
-    "simplejson",
-    "sortedcontainers",
     "av>=17,<18",
     "torchcodec>=1.0",
-    "datasets>=5.2",
-    "pyarrow>=27",
     "pandas>=3.0",
     "tensorboard",
     "matplotlib>=3.10.8",
     "peft>=0.22",
-    "rotary_embedding_torch",
 ]
 voice-checker = [
     "scikit-learn",

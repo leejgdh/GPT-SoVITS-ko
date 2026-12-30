@@ -1,4 +1,3 @@
-"""voice 작업 폴더의 생성 · 단계 파일 · 음성 인식 목록 관리."""
 from __future__ import annotations
 
 import os
@@ -28,7 +27,6 @@ _VOICE_YAML = "voice.yaml"
 
 
 def ensure_voice_yaml(voice_dir: str) -> None:
-    """voice.yaml 이 없으면 ``available: false`` 로 초기 파일을 만든다."""
     yaml_path = os.path.join(voice_dir, _VOICE_YAML)
     if os.path.exists(yaml_path):
         return
@@ -40,7 +38,6 @@ def ensure_voice_yaml(voice_dir: str) -> None:
 
 
 def create_voice(voices_dir: str, name: str) -> Path:
-    """voice 폴더와 초기 voice.yaml 을 만든다. 이미 있으면 ``VoiceExistsError``."""
     voice_dir = Path(voices_dir) / name
     if voice_dir.exists():
         raise VoiceExistsError(f"voice '{name}' 이(가) 이미 있습니다")
@@ -50,18 +47,12 @@ def create_voice(voices_dir: str, name: str) -> Path:
 
 
 def remove_voice(voices_dir: str, name: str) -> None:
-    """voice 폴더를 학습 자료 · 산출물째 지운다."""
     voice_dir = Path(voices_dir) / name
     shutil.rmtree(voice_dir)
     logger.info("voice 삭제: {}", voice_dir)
 
 
 def save_stage_file(directory: Path, filename: str, stream: BinaryIO, accepts: frozenset[str]) -> None:
-    """파일을 단계 폴더에 저장한다. 폴더가 없으면 만든다.
-
-    ``accepts`` 에 없는 확장자면 ``UnsupportedFileError``, 목록 파일을 깨뜨리는 문자가 이름에 있으면
-    ``InvalidFileNameError``, 같은 이름이 있으면 ``StageFileExistsError``.
-    """
     if Path(filename).suffix.lower() not in accepts:
         raise UnsupportedFileError(f"이 단계에 올릴 수 없는 파일입니다: {filename}")
     if any(ch in filename for ch in _LABEL_BREAKERS):
@@ -76,7 +67,6 @@ def save_stage_file(directory: Path, filename: str, stream: BinaryIO, accepts: f
 
 
 def remove_stage_file(directory: Path, filename: str) -> bool:
-    """단계 폴더의 파일을 지운다. 지웠으면 True, 없으면 False."""
     target = directory / filename
     if not target.is_file():
         return False
@@ -86,13 +76,6 @@ def remove_stage_file(directory: Path, filename: str) -> bool:
 
 
 def save_label_list(voice_dir: Path, voice_dir_ref: str, stream: BinaryIO) -> int:
-    """올린 음성 인식 목록을 ``step1/04_asr`` 의 목록 파일로 저장한다. 저장한 줄 수를 돌려준다.
-
-    각 줄은 ``파일|구분|언어|문장[|상태]`` 이다. 파일 칸은 이름만 쓰며, 잘라낸 음성 단계에 그 파일이 있어야 한다.
-    저장할 때 파일 칸은 ``voice_dir_ref``(작업 폴더 기준 voice 경로) 아래 잘라낸 음성의 경로로 바꾸고,
-    상태가 없으면 ``pending`` 으로 둔다. 형식이 맞지 않거나 없는 음성을 가리키면 ``InvalidLabelListError``,
-    목록 파일이 이미 있으면 ``StageFileExistsError``.
-    """
     target = voice_dir / _VOCAL_LABEL_FILE
     if target.exists():
         raise StageFileExistsError("음성 인식 결과가 이미 있습니다. 지운 뒤에 올려 주세요")
@@ -114,7 +97,7 @@ def save_label_list(voice_dir: Path, voice_dir_ref: str, stream: BinaryIO) -> in
             continue
         lines.append(f"{voice_dir_ref}/{VOCAL_AUDIO_DIR}/{name}|{_LABEL_CATEGORY}|{parts[2].strip()}| {parts[3].strip()}|{state}")
     if missing:
-        raise InvalidLabelListError(f"목록이 가리키는 음성 {len(missing)}개가 잘라낸 음성에 없습니다: {', '.join(missing[:3])}")
+        raise InvalidLabelListError(f"목록이 가리키는 음성 {len(missing)}개가 학습용 음성에 없습니다: {', '.join(missing[:3])}")
     if not lines:
         raise InvalidLabelListError("목록에 올릴 줄이 없습니다")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -124,7 +107,6 @@ def save_label_list(voice_dir: Path, voice_dir_ref: str, stream: BinaryIO) -> in
 
 
 def remove_vocal_label(voice_dir: Path, filename: str) -> int:
-    """음성 인식 목록에서 ``filename`` 을 가리키는 줄을 지운다. 지운 줄 수를 돌려준다."""
     label_path = voice_dir / _VOCAL_LABEL_FILE
     if not label_path.is_file():
         return 0

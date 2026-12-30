@@ -9,7 +9,7 @@
 ## 핵심 기능
 
 - **단일 명령 E2E 파이프라인**: raw audio → 전처리 → 학습 → voice.yaml 생성까지 한 번에
-- **자동 모델 다운로드**: pretrained weight / Whisper / UVR5 / FRCRN 등 첫 호출 시 자동 수급 — 사전 준비 불필요
+- **자동 모델 다운로드**: pretrained weight / Whisper / Voice Isolator 등 첫 호출 시 자동 수급 — 사전 준비 불필요
 - **학습 / 추론 이미지 분리**: Docker `--target infer` (가벼움) vs `--target train` (학습 의존성 포함)
 - **REST API + 검수 UI**: FastAPI 기반 합성 + 학습 중간 산출물 (ASR 라벨) 검수
 - **학습 산출물 자동 정리**: `cleanup-voice` 명령으로 voice.yaml 의 weight/ref_audio 만 남기고 회수
@@ -27,13 +27,13 @@ GPT-SoVITS-ko/
 │   ├── cli/                # serve / pipeline / cleanup 등 명령 dispatcher
 │   └── config/             # config / voice profile dataclass
 ├── scripts/
-│   ├── data_preparation/   # denoise, slice, uvr5, asr
+│   ├── data_preparation/   # isolate, slice, asr
 │   ├── preprocessing/      # text, hubert, sv, semantic, bert
 │   ├── training/           # s1 (GPT) / s2 (SoVITS)
 │   └── inference/          # inference_cli (step4)
 ├── GPT_SoVITS/             # 원본 모델 코드 (RVC-Boss 베이스)
 │   └── pretrained_models/  # 베이스 weight (자동 다운로드, gitignored)
-├── tools/                  # uvr5, asr, voice-checker, super_res, ...
+├── tools/                  # asr, voice-checker, super_res, voice_isolator, ...
 └── data/
     ├── voice/{name}/       # 화자별 학습/추론 산출물 (bind mount 대상)
     └── models/             # 다운로드된 ASR 모델 등
@@ -90,8 +90,7 @@ uv run python main.py pipeline \
 
 | 항목 | 출처 | 단계 |
 |---|---|---|
-| FRCRN denoise | modelscope | step1-denoise |
-| UVR5 HP5_only_main_vocal | HuggingFace | step1-uvr5 |
+| Voice Isolator 1.5 | HuggingFace | step1-isolate |
 | faster-whisper-large-v3 | HuggingFace | step1-asr |
 | chinese-hubert-base | HuggingFace | step2-hubert |
 | sv (eres2netv2) | HuggingFace | step2-sv (v2Pro/v2ProPlus) |
@@ -140,19 +139,20 @@ uv run python main.py cleanup-voice --voice-dir data/voice/{agent_id}
 ```bash
 uv run python main.py step1 --voice-dir data/voice/{agent_id}
 uv run python main.py step2 --voice-dir data/voice/{agent_id} --version v2Pro
-uv run python main.py step3 --voice-dir data/voice/{agent_id} --version v2Pro --epochs 8
+uv run python main.py step3 --voice-dir data/voice/{agent_id} --version v2Pro
 uv run python main.py step4 --voice-dir data/voice/{agent_id} --version v2Pro --output-text "..."
 ```
+
+- GPT 학습은 검증 점수가 더 나아지지 않으면 스스로 멈추고, 점수가 가장 좋은 epoch 의 가중치만 남김. `--epochs` 는 GPT 에는 최대값, SoVITS 에는 학습할 횟수로 쓰임
+- GPU memory 가 모자라면 `--batch-size` 를 줄일것
 
 파이프라인 흐름:
 
 ```
 raw_audio/                          (사용자 입력)
-  ↓ denoise   (FRCRN)
-step1/01_denoise/
-  ↓ slice     (무음 슬라이싱)
-step1/02_sliced/
-  ↓ uvr5      (보컬 분리)
+  ↓ isolate   (Voice Isolator, 48kHz)
+step1/01_isolated/
+  ↓ slice     (무음 슬라이싱, 32kHz)
 step1/03_vocal/
   ↓ asr       (Whisper)             [← /review UI 로 검수]
 step1/04_asr/
@@ -249,17 +249,25 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 | `response_format` | string | - | `mp3`(기본) / `wav` / `aac` / `pcm` |
 | `speed` | float | - | 0.25 ~ 4.0, 기본 1.0 |
 | `stream_format` | string | - | `audio`(기본, 완성된 본문 한 번) / `sse` (`speech.audio.delta` · `speech.audio.done` 이벤트) |
-| `emotion` | string | - | 확장. 감정 프리셋 (기본: `default`) |
+| `emotion` | string | - | 확장. 말투를 가져올 voice 의 감정 프리셋 (기본: `default`) |
+| `style_voice` | string | - | 확장. 말투를 가져올 Voice Profile 이름 (기본: `voice` 와 같음). `voice` 와 `version` 이 같아야 하고 `v3` · `v4` 는 지원하지 않음 |
+| `word_timestamps` | bool | - | 확장. 단어별 시작 · 끝 시각을 `speech.audio.words` 이벤트로 함께 받음 (기본: `false`). `stream_format` 이 `sse` 일 때만 쓸 수 있고 `v3` · `v4` 는 지원하지 않음 |
 | `text_lang` | string | - | 확장. `ko` / `ja` / `en` / `auto` (기본: `ko`) |
 | `seed` · `temperature` · `top_k` 등 | | - | 확장. 합성 파라미터 (Swagger 참조) |
 
 오류는 `{"error": {"message", "type", "param", "code"}}` 형식이다.
 
+`speech.audio.words` 이벤트는 같은 조각의 `speech.audio.delta` 바로 앞에 옴. 시각은 전체 음성의 처음부터 센 초이고, `word` 는 앞뒤 문장부호를 뺀 글임. 일본어는 띄어쓰기가 없어 구절 단위로 나옴.
+
+```json
+{"type": "speech.audio.words", "sample_rate": 32000, "words": [{"word": "안녕하세요", "start": 0.065, "end": 0.83}]}
+```
+
 ### 그 외
 
 | 엔드포인트 | 설명 |
 |-----------|------|
-| `GET /voices` | Voice 목록 |
+| `GET /voices` | Voice 목록, 지금 올라가 있는 음색 voice · 말투 voice |
 | `GET /voices/{name}` | Voice 상세 |
 | `GET /voices/{name}/emotions` | 감정 매핑 |
 | `GET /voices/{name}/labels` | ASR 라벨 + 통계 |
@@ -376,9 +384,10 @@ uv run hf download klue/roberta-large \
 
 ## 자주 막히는 곳
 
-- **`ModuleNotFoundError: faster_whisper / peft / funasr`**: `uv sync --extra training --extra voice-checker` 가 누락됐습니다.
+- **`ModuleNotFoundError: faster_whisper / peft / voice_isolation`**: `uv sync --extra training --extra voice-checker` 가 누락됐습니다.
 - **추론 컨테이너에서 학습 명령 거부됨**: 정상 동작. `gpt-sovits-ko:train` 이미지로 실행하세요.
-- **첫 step1 이 매우 느림**: 자동 다운로드 (FRCRN/UVR5/Whisper) 중. 두 번째부터는 빠릅니다.
+- **첫 step1 이 매우 느림**: 자동 다운로드 (Voice Isolator/Whisper) 중. 두 번째부터는 빠릅니다.
+- **slice 가 `LeftoverSlicesError` 로 멈춤**: `step1/03_vocal/` 에 같은 원본을 다르게 자른 이전 조각이 남아 있음. 이전 조각을 지우거나 옮긴 뒤 다시 실행하세요.
 - **`v3/v4` 추론 시 super_res 에러**: `tools/audio/super_res.py` 의 sys.path 가 `tools/audio/AP_BWE_main/` 를 찾는데 실제 위치는 `tools/AP_BWE_main/`. v3/v4 사용 안 하면 무관 (알려진 이슈).
 - **uv workspace 환경에서 다른 member 가 깨짐**: 서브디렉토리에서 sync 시 prune 발생. 워크스페이스 통합 환경에서는 루트에서 `--package gpt-sovits` 명시.
 
@@ -388,4 +397,4 @@ uv run hf download klue/roberta-large \
 
 MIT License.
 
-[RVC-Boss/GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) (MIT, © 2024 RVC-Boss) 기반. 원본 코드는 `GPT_SoVITS/`, `tools/audio/`, `tools/asr/`, `tools/uvr5/` 에. BigVGAN (`GPT_SoVITS/BigVGAN/`) 은 NVIDIA MIT + 하위 라이선스 (`incl_licenses/` 참조). AP-BWE (`tools/AP_BWE_main/`) 는 MIT.
+[RVC-Boss/GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) (MIT, © 2024 RVC-Boss) 기반. 원본 코드는 `GPT_SoVITS/`, `tools/audio/`, `tools/asr/` 에. BigVGAN (`GPT_SoVITS/BigVGAN/`) 은 NVIDIA MIT + 하위 라이선스 (`incl_licenses/` 참조). AP-BWE (`tools/AP_BWE_main/`) 는 MIT.

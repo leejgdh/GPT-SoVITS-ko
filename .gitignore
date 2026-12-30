@@ -44,8 +44,6 @@ output/*
 !output/.gitkeep
 
 # 레거시 경로 (data/models/로 이동됨)
-tools/uvr5/uvr5_weights/
 tools/asr/models/
-tools/denoise-model/
 
 .claude/

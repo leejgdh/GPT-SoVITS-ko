@@ -352,9 +352,18 @@ class en_G2p(G2p):
 _g2p = en_G2p()
 
 
-def g2p(text):
-    # g2p_en 전체 추론, 존재하지 않는 ARPA 제거 후 반환
-    phone_list = _g2p(text)
-    phones = [ph if ph != "<unk>" else "UNK" for ph in phone_list if ph not in [" ", "<pad>", "UW", "</s>", "<s>"]]
+_DROPPED_PHONES = frozenset({"<pad>", "UW", "</s>", "<s>"})
 
-    return replace_phs(phones)
+
+def g2p_by_token(text: str) -> list[tuple[str, list[str]]]:
+    groups: list[list[str]] = [[]]
+    for phone in _g2p(text):
+        if phone == " ":
+            groups.append([])
+        elif phone not in _DROPPED_PHONES:
+            groups[-1].append("UNK" if phone == "<unk>" else phone)
+    return [(token, replace_phs(phones)) for token, phones in zip(word_tokenize(text), groups)]
+
+
+def g2p(text: str) -> list[str]:
+    return [phone for _, phones in g2p_by_token(text) for phone in phones]

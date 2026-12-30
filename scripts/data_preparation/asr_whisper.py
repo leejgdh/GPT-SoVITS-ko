@@ -1,12 +1,3 @@
-# -*- coding: utf-8 -*-
-"""Faster Whisper 음성 인식 라벨링 CLI.
-
-Faster Whisper 모델을 사용하여 오디오 파일에서 텍스트를 추출하고
-학습용 라벨 파일을 생성한다. 한국어, 영어, 일본어 지원.
-
-출력:
-  - {output-folder}/{폴더명}.list  (filepath|speaker|lang|text|state 형식)
-"""
 from __future__ import annotations
 
 import argparse
@@ -14,15 +5,13 @@ import os
 import sys
 import traceback
 
-# -- 경로 부트스트랩 --
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from _bootstrap import setup_paths
 
 setup_paths()
-# ---------------------------------------------------------------
 
 import numpy as np
-import torch
+import ctranslate2
 from faster_whisper import WhisperModel
 from loguru import logger
 from tqdm import tqdm
@@ -33,14 +22,10 @@ from tools.utils.audio import load_audio, load_cudnn
 
 _LANGUAGE_CODES = ["ko", "en", "ja", "auto"]
 _AUDIO_SR = 32000
+_DEFAULT_PRECISION = {"cuda": "float16", "cpu": "int8"}
 
 
 def _check_audio_quality(file_path: str, min_duration: float, min_rms: float) -> str | None:
-    """오디오 파일의 품질을 검증한다.
-
-    Returns:
-        None이면 정상, 문자열이면 rejected 사유.
-    """
     try:
         audio = load_audio(file_path, _AUDIO_SR)
     except Exception:
@@ -70,8 +55,8 @@ def _parse_args() -> argparse.Namespace:
         help="오디오 언어 (기본: ko, auto=자동 감지)",
     )
     parser.add_argument(
-        "-p", "--precision", default="float16", choices=["float16", "float32", "int8"],
-        help="연산 정밀도 (기본: float16)",
+        "-p", "--precision", default=None, choices=["float16", "float32", "int8"],
+        help="연산 정밀도 (기본: GPU 는 float16, CPU 는 int8)",
     )
     parser.add_argument("--min-duration", type=float, default=0.3, help="최소 오디오 길이 초 — 미달 시 rejected (기본: 0.3)")
     parser.add_argument("--min-rms", type=float, default=0.01, help="최소 RMS — 미달 시 무음으로 rejected (기본: 0.01)")
@@ -86,17 +71,18 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     args = _parse_args()
 
-    load_cudnn()
-
     model_size = args.model_size
     if model_size == "large":
         model_size = "large-v3"
     model_path = download_whisper_model(model_size)
 
     language = args.language if args.language != "auto" else None
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    logger.info("Faster Whisper 모델 로딩: {}", model_path)
-    model = WhisperModel(model_path, device=device, compute_type=args.precision)
+    device = "cuda" if ctranslate2.get_cuda_device_count() else "cpu"
+    if device == "cuda":
+        load_cudnn()
+    precision = args.precision or _DEFAULT_PRECISION[device]
+    logger.info("Faster Whisper 모델 로딩: {} ({}, {})", model_path, device, precision)
+    model = WhisperModel(model_path, device=device, compute_type=precision)
 
     input_file_names = sorted(os.listdir(args.input_folder))
     output = []
@@ -107,7 +93,6 @@ def main() -> None:
         try:
             file_path = os.path.join(args.input_folder, file_name)
 
-            # rule-based 품질 검증 (빠른 필터링)
             quality_issue = _check_audio_quality(file_path, args.min_duration, args.min_rms)
             if quality_issue:
                 logger.warning("{} -> rejected ({})", file_name, quality_issue)

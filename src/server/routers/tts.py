@@ -6,7 +6,9 @@ import subprocess
 import time
 import wave
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from io import BytesIO
+from typing import TYPE_CHECKING
 
 import anyio
 import numpy as np
@@ -18,6 +20,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from GPT_SoVITS.TTS_infer_pack.text_segmentation_method import get_method_names
+from src.config.voice import VoiceProfile
 from src.exceptions import SynthesisSuspendedError
 from src.metrics import (
     synthesis_bytes,
@@ -25,24 +28,24 @@ from src.metrics import (
     synthesis_duration_seconds,
 )
 from src.server.blocking import run_blocking
-from src.server.context import ServiceContext
+from src.server.context import ServiceContext, VoiceSelection
 from src.server.paths import is_within
+
+if TYPE_CHECKING:
+    from GPT_SoVITS.TTS_infer_pack.TTS import SynthesizedAudio
 
 router = APIRouter()
 
 
 class SpeechRequest(BaseModel):
-    """OpenAI ``POST /v1/audio/speech`` 요청. 표준 필드 아래는 확장 필드다.
-
-    확장 필드는 OpenAI SDK 의 ``extra_body`` 로 보내면 최상위 키로 합쳐져 도착한다.
-    """
-
     model: str
     input: str
     voice: str
+    style_voice: str | None = None
     response_format: str = "mp3"
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
     stream_format: str = "audio"
+    word_timestamps: bool = False
     emotion: str = "default"
     text_lang: str = "ko"
     ref_audio_path: str | None = None
@@ -66,6 +69,12 @@ class SpeechRequest(BaseModel):
     volume: float = 1.0
 
 
+@dataclass(frozen=True)
+class _SpeechChunk:
+    audio: bytes
+    words: dict | None = None
+
+
 _RESPONSE_FORMATS: dict[str, tuple[str, str]] = {
     "mp3": ("mp3", "audio/mpeg"),
     "wav": ("wav", "audio/wav"),
@@ -73,6 +82,7 @@ _RESPONSE_FORMATS: dict[str, tuple[str, str]] = {
     "pcm": ("raw", "audio/pcm"),
 }
 _STREAM_FORMATS = ("audio", "sse")
+_SHARED_REF_VERSIONS = frozenset({"v3", "v4"})
 
 
 def _error_body(
@@ -193,6 +203,10 @@ def _check_params(
             f" (supported: {', '.join(_STREAM_FORMATS)})",
             param="stream_format", code="unsupported_format",
         )
+    if body.word_timestamps and body.stream_format != "sse":
+        return openai_error(
+            400, "word_timestamps 는 stream_format 이 sse 일 때만 쓸 수 있습니다", param="word_timestamps",
+        )
     if not req.get("ref_audio_path"):
         return openai_error(400, "ref_audio_path is required", param="ref_audio_path")
     if body.text_lang.lower() not in supported_languages:
@@ -224,35 +238,52 @@ def _encode(audio: np.ndarray, sample_rate: int, media_type: str, volume: float)
     return _pack_audio(BytesIO(), _apply_volume(audio, volume), sample_rate, media_type).getvalue()
 
 
-def _synthesize_whole(ctx: ServiceContext, voice_name: str, req: dict, media_type: str, volume: float) -> bytes:
-    [(sample_rate, audio)] = ctx.synthesize(voice_name, req)
-    return _encode(audio, sample_rate, media_type, volume)
+def _synthesize_whole(
+    ctx: ServiceContext, selection: VoiceSelection, req: dict, media_type: str, volume: float,
+) -> bytes:
+    [audio] = ctx.synthesize(selection, req)
+    return _encode(audio.samples, audio.sample_rate, media_type, volume)
+
+
+def _words_event(audio: SynthesizedAudio, offset: float) -> dict:
+    return {
+        "type": "speech.audio.words",
+        "sample_rate": audio.sample_rate,
+        "words": [
+            {"word": w.text, "start": round(offset + w.start, 3), "end": round(offset + w.end, 3)}
+            for w in audio.words
+        ],
+    }
 
 
 async def _synthesize_chunks(
-    ctx: ServiceContext, voice_name: str, req: dict, media_type: str, volume: float,
-) -> AsyncGenerator[bytes]:
+    ctx: ServiceContext, selection: VoiceSelection, req: dict, media_type: str, volume: float,
+) -> AsyncGenerator[_SpeechChunk]:
     async with ctx.lock:
-        fragments = ctx.synthesize(voice_name, req)
+        fragments = ctx.synthesize(selection, req)
         first = True
-        while (fragment := await run_blocking(next, fragments, None)) is not None:
-            sample_rate, audio = fragment
+        elapsed = 0.0
+        while (audio := await run_blocking(next, fragments, None)) is not None:
             if first and media_type == "wav":
-                yield _wave_header_chunk(sample_rate=sample_rate)
+                yield _SpeechChunk(_wave_header_chunk(sample_rate=audio.sample_rate))
             first = False
-            yield await run_blocking(_encode, audio, sample_rate, media_type, volume)
+            encoded = await run_blocking(_encode, audio.samples, audio.sample_rate, media_type, volume)
+            yield _SpeechChunk(encoded, _words_event(audio, elapsed) if req["word_timestamps"] else None)
+            elapsed += len(audio.samples) / audio.sample_rate
 
 
 async def _sse_events(
-    first: bytes | None, rest: AsyncGenerator[bytes], voice_name: str, text: str, started_at: float,
+    first: _SpeechChunk | None, rest: AsyncGenerator[_SpeechChunk], voice_name: str, text: str, started_at: float,
 ) -> AsyncGenerator[str]:
     result = "error"
     total = 0
     try:
         chunk = first
         while chunk is not None:
-            total += len(chunk)
-            yield _sse({"type": "speech.audio.delta", "audio": base64.b64encode(chunk).decode()})
+            total += len(chunk.audio)
+            if chunk.words is not None:
+                yield _sse(chunk.words)
+            yield _sse({"type": "speech.audio.delta", "audio": base64.b64encode(chunk.audio).decode()})
             chunk = await anext(rest, None)
         result = "ok"
     except Exception:
@@ -271,7 +302,7 @@ async def _sse_events(
 
 
 class _SpeechStream(StreamingResponse):
-    def __init__(self, events: AsyncGenerator[str], chunks: AsyncGenerator[bytes]) -> None:
+    def __init__(self, events: AsyncGenerator[str], chunks: AsyncGenerator[_SpeechChunk]) -> None:
         super().__init__(events, media_type="text/event-stream")
         self._events = events
         self._chunks = chunks
@@ -293,9 +324,39 @@ def _get_context(request: Request) -> ServiceContext:
     return request.app.state.context
 
 
-@router.post("/v1/audio/speech")
+def _find_voice(ctx: ServiceContext, name: str, param: str) -> VoiceProfile | JSONResponse:
+    profile = ctx.get_voice_profile(name)
+    if profile is None:
+        return openai_error(404, f"voice '{name}' not found", param=param, code="voice_not_found")
+    if not profile.available:
+        return openai_error(
+            503, f"voice '{name}'는 아직 학습이 완료되지 않았습니다 (available: false)",
+            error_type="server_error", param=param, code="voice_unavailable",
+        )
+    return profile
+
+
+def _style_mismatch(voice: VoiceProfile, style: VoiceProfile) -> JSONResponse | None:
+    if style.name == voice.name:
+        return None
+    if voice.version != style.version:
+        return openai_error(
+            400, f"style_voice 의 version({style.version})이 voice 의 version({voice.version})과 다릅니다",
+            param="style_voice", code="style_voice_unsupported",
+        )
+    if voice.version in _SHARED_REF_VERSIONS:
+        return openai_error(
+            400, f"{voice.version} 은 style_voice 를 지원하지 않습니다",
+            param="style_voice", code="style_voice_unsupported",
+        )
+    return None
+
+
+@router.post(
+    "/v1/audio/speech",
+    description="OpenAI 호환 음성 합성. `voice` 는 목소리, `style_voice` 는 말투를 가져올 Voice Profile 이름",
+)
 async def create_speech(request: Request, body: SpeechRequest):
-    """OpenAI 호환 음성 합성. ``voice`` 는 Voice Profile 이름이다."""
     ctx = _get_context(request)
 
     if ctx.tts_config is None:
@@ -309,34 +370,42 @@ async def create_speech(request: Request, body: SpeechRequest):
         return _suspended_error()
 
     logger.info(
-        "TTS 요청: voice={}, emotion={}, input='{}', lang={}, speed={}, volume={}, format={}, stream={}",
-        body.voice, body.emotion,
-        body.input[:50] + "..." if len(body.input) > 50 else body.input,
+        "TTS 요청: voice={}, style_voice={}, emotion={}, input='{}', lang={}, speed={}, volume={}, format={}, stream={}",
+        body.voice, body.style_voice, body.emotion, body.input,
         body.text_lang, body.speed, body.volume, body.response_format, body.stream_format,
     )
 
-    profile = ctx.get_voice_profile(body.voice)
-    if profile is None:
+    voice = _find_voice(ctx, body.voice, "voice")
+    if isinstance(voice, JSONResponse):
+        return voice
+    style = _find_voice(ctx, body.style_voice, "style_voice") if body.style_voice else voice
+    if isinstance(style, JSONResponse):
+        return style
+    mismatch = _style_mismatch(voice, style)
+    if mismatch is not None:
+        return mismatch
+    if body.word_timestamps and voice.version in _SHARED_REF_VERSIONS:
         return openai_error(
-            404, f"voice '{body.voice}' not found", param="voice", code="voice_not_found",
+            400, f"{voice.version} 은 word_timestamps 를 지원하지 않습니다",
+            param="word_timestamps", code="word_timestamps_unsupported",
         )
-    if not profile.available:
-        return openai_error(
-            503, f"voice '{body.voice}'는 아직 학습이 완료되지 않았습니다 (available: false)",
-            error_type="server_error", code="voice_unavailable",
-        )
+    selection = VoiceSelection(voice.name, style.name)
 
     if body.ref_audio_path and not is_within(ctx.config.voices_dir, body.ref_audio_path):
         return openai_error(
             400, "ref_audio_path 는 voices_dir 하위여야 합니다", param="ref_audio_path",
         )
-    emo_ref = profile.get_emotion(body.emotion)
-    req = body.model_dump(exclude={"model", "input", "response_format", "speed", "stream_format"})
+    style_ref = style.get_emotion(body.emotion)
+    req = body.model_dump(
+        exclude={"model", "input", "voice", "style_voice", "emotion", "response_format", "speed", "stream_format"},
+    )
     req["text"] = body.input
     req["speed_factor"] = body.speed
-    req["ref_audio_path"] = body.ref_audio_path or emo_ref.ref_audio
-    req["prompt_text"] = body.prompt_text if body.prompt_text is not None else emo_ref.ref_text
-    req["prompt_lang"] = body.prompt_lang or profile.ref_lang
+    req["ref_audio_path"] = body.ref_audio_path or style_ref.ref_audio
+    if style.name != voice.name:
+        req["timbre_ref_audio_path"] = voice.get_emotion(body.emotion).ref_audio
+    req["prompt_text"] = body.prompt_text if body.prompt_text is not None else style_ref.ref_text
+    req["prompt_lang"] = body.prompt_lang or style.ref_lang
     volume = req.pop("volume")
 
     check_res = _check_params(body, req, ctx.tts_config.languages, get_method_names())
@@ -354,12 +423,12 @@ async def create_speech(request: Request, body: SpeechRequest):
     started_at = time.monotonic()
     try:
         if is_sse:
-            chunks = _synthesize_chunks(ctx, body.voice, req, media_type, volume)
+            chunks = _synthesize_chunks(ctx, selection, req, media_type, volume)
             first = await anext(chunks, None)
             return _SpeechStream(_sse_events(first, chunks, body.voice, body.input, started_at), chunks)
 
         async with ctx.lock:
-            audio_bytes = await run_blocking(_synthesize_whole, ctx, body.voice, req, media_type, volume)
+            audio_bytes = await run_blocking(_synthesize_whole, ctx, selection, req, media_type, volume)
 
         synthesis_duration_seconds.labels(voice=body.voice, result="ok").observe(time.monotonic() - started_at)
         synthesis_bytes.labels(voice=body.voice).observe(len(audio_bytes))

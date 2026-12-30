@@ -177,7 +177,7 @@ def train(hps):
         scheduler_g.step()
         scheduler_d.step()
 
-    scaler = GradScaler(enabled=hps.train.fp16_run)
+    scaler = GradScaler(init_scale=hps.train.grad_scale_init, enabled=hps.train.fp16_run)
 
     logger.info("start training from epoch {}", start_epoch)
     for epoch in range(start_epoch, hps.train.epochs + 1):

@@ -23,7 +23,8 @@
 | `src/server/` | API router, 합성 model 의 load · 해제, 접근 제어 |
 | `src/voices/` | voice 작업 folder, 합성에 쓰는 가중치 등록 · 정리 |
 | `scripts/` | 단계별 실행 script (`data_preparation` · `preprocessing` · `training` · `inference` · `export`) |
-| `tools/training/` | 학습 설정 생성, 학습 공통 code |
+| `tools/audio/` | 목소리 분리 engine(`voice_isolator.py`), 음성 읽기 · 자르기 |
+| `tools/training/` | 학습 설정 생성, GPT 가중치 선택, 학습 공통 code |
 | `tools/voice-checker/` | 음성 품질 판정 model |
 | `GPT_SoVITS/` | TTS model 과 합성 engine (RVC-Boss/GPT-SoVITS 기반) |
 
@@ -51,7 +52,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  raw[raw_audio] --> s1["step1: denoise → slice → uvr5 → asr → classify"]
+  raw[raw_audio] --> s1["step1: isolate → slice → asr → classify"]
   s1 --> text[get-text]
   text --> bert[get-bert]
   s1 --> audio["get-hubert → get-sv → get-semantic"]
@@ -81,10 +82,49 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 - BERT 이름이 기록되지 않은 가중치, 한국어가 아닌 글, `word2ph` 를 만들지 못한 글은 0 으로 채운 특징을 씀
 - SoVITS 학습은 BERT 를 쓰지 않음
 
+## GPT 학습 종료
+
+| 위치 | 하는 일 |
+|---|---|
+| `GPT_SoVITS/AR/data/samples.py` | 음성을 학습용과 검증용으로 나눔 |
+| `GPT_SoVITS/AR/models/t2s_lightning_module.py` | epoch 마다 검증용 음성의 loss 를 잼 |
+| `tools/training/gpt_callbacks.py` | 검증 loss 가 가장 낮은 epoch 의 가중치만 남김 |
+| `scripts/training/s1_train.py` | 검증 loss 가 더 낮아지지 않으면 학습을 끝냄 |
+
+- 검증용 비율 · 기다리는 epoch 수 · 최대 epoch 은 `GPT_SoVITS/configs/s1longer-v2.yaml` 에 있음
+- SoVITS 는 정해진 epoch 만큼 학습함
+
+## 말투 · 음색 선택
+
+합성 요청의 `voice` 는 음색을, `style_voice` 는 말투를 정함. `style_voice` 가 없으면 `voice` 와 같음.
+
+| 가져오는 곳 | 쓰는 것 | 정해지는 것 |
+|---|---|---|
+| `style_voice` | GPT 가중치, BERT, `emotion` 에 맞는 참조 음성 · 전사 | 길이, 쉬는 자리, 억양 |
+| `voice` | SoVITS 가중치, 같은 이름의 감정 또는 `default` 참조 음성 | 음색, 음량, 음높이 |
+
+- `src/server/context.py` 가 두 선택을 비교해 바뀐 쪽의 가중치만 다시 올림
+- 두 voice 의 `version` 이 같아야 하고, 참조 음성의 전사와 음색을 한 묶음으로 쓰는 `v3` · `v4` 는 지원하지 않음
+
+## 단어 시각
+
+`word_timestamps` 요청에서만 계산함. 합성 결과는 바뀌지 않음.
+
+| 위치 | 하는 일 |
+|---|---|
+| `GPT_SoVITS/TTS_infer_pack/TextPreprocessor.py` | 문장 조각을 언어별로 나눈 글과 글자별 음소 수를 남김 |
+| `GPT_SoVITS/TTS_infer_pack/word_timing.py` | 원문 단어를 음소 범위에 맞추고, SoVITS 의 음소 attention 을 시간 순서대로 따라가 단어별 시각을 정함 |
+| `GPT_SoVITS/TTS_infer_pack/TTS.py` | 조각별 시각을 전체 음성의 시각으로 옮겨 음성과 함께 돌려줌 |
+| `src/server/routers/tts.py` | `speech.audio.words` 이벤트로 보냄 |
+| `tools/tts-demo.html` | 파형과 단어 목록에 표시 |
+
+- 숫자처럼 읽는 글이 원문과 다른 단어는 앞뒤의 같은 단어를 기준으로 짝지음
+- 쉬는 자리의 단어 경계는 실제로 조용한 구간에 맞춤
+
 ## 외부 연동
 
 | 대상 | 용도 |
 |---|---|
-| HuggingFace | 사전 학습 model 내려받기 |
+| HuggingFace | 사전 학습 model · Voice Isolator · Whisper 내려받기 |
 | agent-core | 합성 API 호출, 관리 화면에서 voice · 학습 작업 관리 |
 | wake-word | 학습용 음성 합성 |

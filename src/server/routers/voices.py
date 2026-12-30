@@ -12,23 +12,23 @@ def _get_context(request: Request) -> ServiceContext:
     return request.app.state.context
 
 
-@router.get("/voices")
+@router.get("/voices", description="등록된 voice 목록을 반환한다.")
 async def list_voices(request: Request):
-    """등록된 voice 목록을 반환한다."""
     ctx = _get_context(request)
     voices = [
         {"name": p.name, "version": p.version, "ref_lang": p.ref_lang, "available": p.available}
         for p in ctx.voices.values()
     ]
+    current = ctx.current_selection
     return JSONResponse(content={
         "voices": voices,
-        "current_voice": ctx.current_voice,
+        "current_voice": current.voice if current else None,
+        "current_style_voice": current.style_voice if current else None,
     })
 
 
-@router.get("/voices/{name}")
+@router.get("/voices/{name}", description="특정 voice의 상세 정보를 반환한다.")
 async def get_voice(request: Request, name: str):
-    """특정 voice의 상세 정보를 반환한다."""
     ctx = _get_context(request)
     profile = ctx.get_voice_profile(name)
     if profile is None:

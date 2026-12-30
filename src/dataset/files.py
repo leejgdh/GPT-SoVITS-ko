@@ -1,4 +1,3 @@
-"""단계 폴더의 파일 요약 · 목록 · 종류 판별."""
 from __future__ import annotations
 
 import os
@@ -13,8 +12,6 @@ TEXT_SUFFIXES = frozenset({".txt", ".tsv", ".yaml", ".yml", ".json", ".log", ".l
 
 @dataclass(frozen=True)
 class StageSummary:
-    """단계 폴더의 파일 수와 총 용량(바이트). 폴더가 없으면 ``exists`` 가 False."""
-
     exists: bool
     files: int
     bytes: int
@@ -22,12 +19,16 @@ class StageSummary:
 
 @dataclass(frozen=True)
 class FileEntry:
-    """단계 폴더 안 파일 하나. ``name`` 은 단계 폴더 기준 상대 경로다."""
-
     name: str
     size: int
     modified: float
     duration: float | None
+
+
+def list_audio_files(directory: str) -> list[str]:
+    if not os.path.isdir(directory):
+        return []
+    return sorted(name for name in os.listdir(directory) if Path(name).suffix.lower() in AUDIO_SUFFIXES)
 
 
 def _iter_files(directory: Path, recursive: bool):
@@ -42,7 +43,6 @@ def _iter_files(directory: Path, recursive: bool):
 
 
 def summarize(directory: Path, recursive: bool) -> StageSummary:
-    """폴더의 파일 수와 용량을 센다."""
     if not directory.is_dir():
         return StageSummary(exists=False, files=0, bytes=0)
     files = 0
@@ -64,7 +64,6 @@ def _audio_duration(path: Path) -> float | None:
 def list_files(
     directory: Path, recursive: bool, offset: int, limit: int,
 ) -> tuple[int, list[FileEntry]]:
-    """이름순 파일 목록의 한 페이지와 전체 개수. 오디오는 길이를 함께 잰다."""
     paths = sorted(_iter_files(directory, recursive), key=lambda p: p.relative_to(directory).as_posix())
     entries: list[FileEntry] = []
     for path in paths[offset:offset + limit]:
