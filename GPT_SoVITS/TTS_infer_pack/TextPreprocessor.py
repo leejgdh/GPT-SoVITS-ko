@@ -16,13 +16,16 @@ from typing import Dict, List, Tuple
 from text.cleaner import clean_text
 from text.punctuation import normalize_punctuation
 from text import cleaned_text_to_sequence
-from TTS_infer_pack.text_segmentation_method import split_big_text, splits, get_method as get_seg_method
+from TTS_infer_pack.text_segmentation_method import (
+    get_method as get_seg_method,
+    split_after_marks,
+    split_big_text,
+    splits,
+)
 
 
 def get_first(text: str) -> str:
-    pattern = "[" + "".join(re.escape(sep) for sep in splits) + "]"
-    text = re.split(pattern, text)[0].strip()
-    return text
+    return split_after_marks(text, splits)[0].rstrip("".join(splits)).strip()
 
 
 def _join(head: str, tail: str) -> str:
