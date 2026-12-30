@@ -1,12 +1,6 @@
-"""Voice Checker API — CNN 모델 학습용 오디오 라벨링 (good/bad).
-
-오디오 파일은 data/voice/{voice}/step1/03_vocal/ 에서 직접 읽는다.
-라벨은 data/voice/{voice}/quality_labels.json 에 저장한다.
-"""
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -14,38 +8,22 @@ from fastapi.responses import FileResponse, HTMLResponse
 from loguru import logger
 from pydantic import BaseModel
 
+from src.atomic_file import atomic_write
 from src.server.context import ServiceContext
-from src.server.paths import validate_name
-
-# ---------------------------------------------------------------------------
-# 라우터 정의
-# ---------------------------------------------------------------------------
+from src.server.paths import PROJECT_ROOT, validate_name
+from src.server.state import context_of
 
 api_router = APIRouter(prefix="/voice-checker", tags=["voice-checker"])
 page_router = APIRouter(tags=["voice-checker"])
 
-_LABELER_HTML = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__),
-    )))),
-    "tools", "voice-checker", "tools", "labeler.html",
-)
+_LABELER_HTML = PROJECT_ROOT / "tools" / "voice-checker" / "tools" / "labeler.html"
 
 _AUDIO_EXTS = {".wav", ".flac", ".mp3", ".ogg", ".m4a"}
 _LABELS_FILENAME = "quality_labels.json"
 
 
-# ---------------------------------------------------------------------------
-# 헬퍼
-# ---------------------------------------------------------------------------
-
-
-def _get_context(request: Request) -> ServiceContext:
-    return request.app.state.context
-
-
 def _require_vc(request: Request) -> ServiceContext:
-    ctx = _get_context(request)
+    ctx = context_of(request)
     if ctx.config.voice_checker is None:
         raise HTTPException(
             503, detail="Voice Checker가 설정되지 않았습니다. config.yaml에 voice_checker 섹션을 추가하세요.",
@@ -54,7 +32,6 @@ def _require_vc(request: Request) -> ServiceContext:
 
 
 def _get_vocal_dir(ctx: ServiceContext, voice: str) -> Path:
-    """voice의 step1/03_vocal 디렉토리 경로를 반환한다."""
     vocal_dir = Path(ctx.config.voices_dir) / validate_name(voice, "voice 이름") / "step1" / "03_vocal"
     if not vocal_dir.is_dir():
         raise HTTPException(404, detail=f"'{voice}' 의 step1/03_vocal 디렉토리가 없습니다")
@@ -66,7 +43,6 @@ def _get_labels_path(ctx: ServiceContext, voice: str) -> Path:
 
 
 def _load_labels(labels_path: Path) -> dict[str, str]:
-    """labels를 {filename: label} dict로 반환한다."""
     if not labels_path.exists():
         return {}
     with open(labels_path, encoding="utf-8") as f:
@@ -77,12 +53,11 @@ def _load_labels(labels_path: Path) -> dict[str, str]:
 def _save_labels(labels_path: Path, labels: dict[str, str]) -> None:
     labels_path.parent.mkdir(parents=True, exist_ok=True)
     files = [{"name": name, "label": label} for name, label in sorted(labels.items())]
-    with open(labels_path, "w", encoding="utf-8") as f:
+    with atomic_write(labels_path) as f:
         json.dump({"files": files}, f, ensure_ascii=False, indent=2)
 
 
 def _scan_audio_files(vocal_dir: Path, labels: dict[str, str]) -> list[dict]:
-    """vocal_dir의 오디오 파일을 스캔하고 라벨과 병합한다."""
     result = []
     for f in sorted(vocal_dir.iterdir()):
         if f.is_file() and f.suffix.lower() in _AUDIO_EXTS:
@@ -91,11 +66,6 @@ def _scan_audio_files(vocal_dir: Path, labels: dict[str, str]) -> list[dict]:
                 "label": labels.get(f.name, "unlabeled"),
             })
     return result
-
-
-# ---------------------------------------------------------------------------
-# 페이지 서빙
-# ---------------------------------------------------------------------------
 
 
 @page_router.get("/voice-checker/labeling", response_class=HTMLResponse)
@@ -113,11 +83,6 @@ async def voice_checker_labeling_page(request: Request):
         " });",
     )
     return HTMLResponse(content=html)
-
-
-# ---------------------------------------------------------------------------
-# API 엔드포인트
-# ---------------------------------------------------------------------------
 
 
 @api_router.get("/{voice}/files")

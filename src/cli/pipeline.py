@@ -7,16 +7,17 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import soundfile as sf
 from loguru import logger
 
-from src.cli.logger import LOG_DIR, setup_logger
+from src.cli.logger import setup_logger
 from src.config.voice import EmotionRef, VoiceProfile, load_voice_profile
 from src.exceptions import CleanupError
 from src.voices.cleanup import execute_cleanup, human_size, plan_cleanup
+from src.voices.labels import APPROVED, PENDING, REJECTED, read_labels, write_labels
 from src.voices.weights import WeightPair, activate_weights, find_trained_weights, move_active_out_of_training
 from src.voices.workspace import ensure_voice_yaml
 
@@ -61,14 +62,9 @@ def _find_ref_text(voice_dir: str, ref_audio: str) -> str | None:
     if not os.path.isdir(asr_dir):
         return None
     for list_file in glob.glob(os.path.join(asr_dir, "*.list")):
-        with open(list_file, "r", encoding="utf-8") as f:
-            for line in f:
-                parts = line.strip().split("|")
-                if (
-                    len(parts) >= 4
-                    and os.path.basename(parts[0]) == os.path.basename(ref_audio)
-                ):
-                    return parts[3]
+        for label in read_labels(list_file):
+            if label.audio_file == os.path.basename(ref_audio):
+                return label.text
     return None
 
 
@@ -174,34 +170,16 @@ def run_classify(voice_dir: str, config_path: str = "config.yaml") -> None:
         sys.exit(1)
 
     for list_file in list_files:
-        with open(list_file, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-
+        labels = read_labels(list_file)
         updated = 0
-        output = []
-        for line in lines:
-            parts = line.strip().split("|")
-            if len(parts) < 5:
-                output.append(line.rstrip())
+        for i, label in enumerate(labels):
+            if label.state != PENDING:
                 continue
-
-            audio_path, category, lang, text, state = parts[0], parts[1], parts[2], parts[3], parts[4]
-
-            if state != "pending":
-                output.append(line.rstrip())
-                continue
-
-            is_good, confidence = predictor.predict(audio_path)
-            if is_good:
-                new_state = "approved"
-            else:
-                new_state = "rejected"
-            output.append(f"{audio_path}|{category}|{lang}|{text}|{new_state}")
+            is_good, confidence = predictor.predict(label.path)
+            labels[i] = replace(label, state=APPROVED if is_good else REJECTED)
             updated += 1
-            logger.debug("{} -> {} (confidence={:.3f})", os.path.basename(audio_path), new_state, confidence)
-
-        with open(list_file, "w", encoding="utf-8") as f:
-            f.write("\n".join(output) + "\n")
+            logger.debug("{} -> {} (confidence={:.3f})", label.audio_file, labels[i].state, confidence)
+        write_labels(list_file, labels)
 
         logger.info("{}: {} 건 재분류 완료", os.path.basename(list_file), updated)
 

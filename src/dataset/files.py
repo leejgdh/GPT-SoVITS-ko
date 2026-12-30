@@ -53,10 +53,10 @@ def summarize(directory: Path, recursive: bool) -> StageSummary:
     return StageSummary(exists=True, files=files, bytes=total)
 
 
-def _audio_duration(path: Path) -> float | None:
+def audio_duration(path: Path, digits: int) -> float | None:
     try:
         info = sf.info(str(path))
-        return round(info.frames / info.samplerate, 2)
+        return round(info.frames / info.samplerate, digits)
     except Exception:
         return None
 
@@ -72,6 +72,6 @@ def list_files(
             name=path.relative_to(directory).as_posix(),
             size=stat.st_size,
             modified=stat.st_mtime,
-            duration=_audio_duration(path) if path.suffix.lower() in AUDIO_SUFFIXES else None,
+            duration=audio_duration(path, 2) if path.suffix.lower() in AUDIO_SUFFIXES else None,
         ))
     return len(paths), entries

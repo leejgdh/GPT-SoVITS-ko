@@ -17,6 +17,7 @@ from src.jobs.kinds import KINDS, JobKind, build_argv
 from src.jobs.models import CANCELED, FAILED, INTERRUPTED, QUEUED, RUNNING, SUCCEEDED, Job, JobStep
 from src.jobs.store import JobStore
 from src.metrics import job_duration_seconds, jobs_total
+from src.voices.access import VoiceAccess
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _STEP_START = re.compile(r">>> (?P<label>.+) 시작$")
@@ -79,9 +80,12 @@ async def _terminate(process: asyncio.subprocess.Process) -> None:
 
 
 class JobRunner:
-    def __init__(self, store: JobStore, host: ModelHost, project_root: Path, voices_dir: str) -> None:
+    def __init__(
+        self, store: JobStore, host: ModelHost, access: VoiceAccess, project_root: Path, voices_dir: str,
+    ) -> None:
         self._store = store
         self._host = host
+        self._access = access
         self._root = project_root
         self._voices_dir = voices_dir
         self._jobs: dict[str, Job] = {}
@@ -123,15 +127,17 @@ class JobRunner:
         ]
         return sorted(jobs, key=lambda j: j.created_at, reverse=True)
 
-    def is_voice_busy(self, voice: str) -> bool:
-        return any(j.voice == voice and j.active for j in self._jobs.values())
-
     def submit(self, voice: str, kind: str, params: dict) -> Job:
         job = Job(
             id=uuid4().hex[:12], voice=voice, kind=kind, params=params,
             status=QUEUED, created_at=time.time(),
         )
-        self._store.save(job)
+        self._access.reserve_job(voice, job.id)
+        try:
+            self._store.save(job)
+        except BaseException:
+            self._access.release_job(voice, job.id)
+            raise
         self._jobs[job.id] = job
         self._queue.put_nowait(job.id)
         logger.info("job 등록: id={} voice={} kind={}", job.id, voice, kind)
@@ -260,6 +266,7 @@ class JobRunner:
         job.status = status
         job.finished_at = time.time()
         job.error = error
+        self._access.release_job(job.voice, job.id)
         self._persist(job)
         if job.started_at is not None:
             jobs_total.labels(kind=job.kind, result=status).inc()

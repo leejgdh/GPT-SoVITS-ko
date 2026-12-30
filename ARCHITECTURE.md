@@ -22,7 +22,7 @@
 | `src/jobs/` | API 로 요청한 학습 작업의 종류 · 대기열 · 기록 |
 | `src/server/` | API router, 합성 model 의 load · 해제, 접근 제어 |
 | `src/atomic_file.py` | 임시 file 에 쓴 뒤 원본과 교체 |
-| `src/voices/` | voice 작업 folder, 합성에 쓰는 가중치 등록 · 정리 |
+| `src/voices/` | voice 작업 folder, 라벨 목록, voice 점유 관리, 합성에 쓰는 가중치 등록 · 정리 |
 | `scripts/` | 단계별 실행 script (`data_preparation` · `preprocessing` · `training` · `inference` · `export`) |
 | `tools/audio/` | 목소리 분리 engine(`voice_isolator.py`), 음성 읽기 · 자르기 |
 | `tools/training/` | 학습 설정 생성, GPT 가중치 선택, 학습 공통 code |
@@ -69,6 +69,18 @@ flowchart TB
 ```
 
 voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있음.
+
+## voice 점유
+
+`src/voices/access.py` 가 voice 마다 학습 job 과 자료 편집 중 하나만 허용함.
+
+| 상태 | 거절하는 요청 |
+|---|---|
+| 대기 · 실행 중인 job 이 있음 | upload, 삭제, 정리, 라벨 · 감정 수정 |
+| 자료를 편집하는 중 | job 등록 |
+
+- 같은 voice 의 편집끼리는 들어온 순서대로 처리함
+- server 를 거친 요청만 대상임. CLI 로 직접 실행한 학습 command 는 포함하지 않음
 
 ## 한국어 BERT
 

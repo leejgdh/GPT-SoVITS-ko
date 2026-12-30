@@ -286,6 +286,8 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 | `GET /health` | 헬스 체크 |
 | `GET /metrics` | Prometheus 메트릭 |
 
+대기 · 실행 중인 job 이 있는 voice 의 자료를 바꾸거나, 자료를 바꾸는 중인 voice 에 job 을 등록하면 `409` 를 돌려줌. `DELETE /voices` 는 `200` 으로 답하고 지우지 못한 voice 를 `failed` 에 담음.
+
 자세한 스키마는 서버 실행 후 `http://localhost:9880/docs` (Swagger).
 
 ---

@@ -19,18 +19,15 @@ from src.config.config import load_config
 from src.metrics import http_duration_seconds, http_requests_total, process_up
 from src.jobs.runner import JobRunner
 from src.jobs.store import JobStore
-from src.server.context import ServiceContext  # noqa: F401 (sys.path 설정 포함)
+from src.server.context import ServiceContext
 from src.server.idle_unloader import IdleUnloader
+from src.server.paths import PROJECT_ROOT
 from src.server.routers import all_routers
 from src.server.routers.tts import openai_error
-
-
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+from src.voices.access import VoiceAccess
 
 
 class _RequestIdMiddleware(BaseHTTPMiddleware):
-    """요청별 request_id를 생성하고 로그 컨텍스트에 설정하는 미들웨어."""
-
     async def dispatch(
         self, request: Request,
         call_next: RequestResponseEndpoint,
@@ -43,13 +40,6 @@ class _RequestIdMiddleware(BaseHTTPMiddleware):
 
 
 class _MetricsMiddleware(BaseHTTPMiddleware):
-    """모든 HTTP 요청에 대해 requests_total / duration 자동 기록.
-
-    path 라벨은 라우트 템플릿(`/voices/{name}/emotions/{emotion}`) 으로 설정해
-    기수 높은 path segment 로 시계열이 폭발하지 않도록 한다. /metrics 는
-    self-probe 방지로 제외.
-    """
-
     async def dispatch(
         self, request: Request,
         call_next: RequestResponseEndpoint,
@@ -76,7 +66,6 @@ class _MetricsMiddleware(BaseHTTPMiddleware):
 
 
 def create_app() -> FastAPI:
-    """FastAPI 앱을 생성한다. uvicorn factory 모드에서 호출."""
     config_path = Path(os.environ.get("TTS_SERVICE_CONFIG", "config.yaml"))
     config = load_config(config_path)
 
@@ -85,7 +74,9 @@ def create_app() -> FastAPI:
         ctx = ServiceContext.create(config)
         ctx.warmup()
         app.state.context = ctx
-        jobs = JobRunner(JobStore(Path(config.jobs_dir)), ctx, _PROJECT_ROOT, config.voices_dir)
+        access = VoiceAccess()
+        app.state.voice_access = access
+        jobs = JobRunner(JobStore(Path(config.jobs_dir)), ctx, access, PROJECT_ROOT, config.voices_dir)
         jobs.start()
         app.state.jobs = jobs
         unloader = (
@@ -114,17 +105,14 @@ def create_app() -> FastAPI:
     )
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        """/v1 경로의 본문 검증 실패는 OpenAI 오류 본문 (400) 으로 돌려준다."""
         if not request.url.path.startswith("/v1/"):
             return JSONResponse(status_code=422, content={"detail": jsonable_encoder(exc.errors())})
         first = exc.errors()[0]
         loc = [str(x) for x in first["loc"] if x != "body"]
         return openai_error(400, first["msg"], param=".".join(loc) or None, code="invalid_value")
 
-    # 순서 주의: outer → inner. RequestId 먼저, Metrics 가 실핸들러 가까이.
     app.add_middleware(_MetricsMiddleware)
     app.add_middleware(_RequestIdMiddleware)
-    # 내부망 전용 — 모든 origin 허용. 외부 노출 시 origin 화이트리스트 필요.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -134,6 +122,5 @@ def create_app() -> FastAPI:
     )
     for r in all_routers:
         app.include_router(r)
-    # Prometheus 메트릭 엔드포인트.
     app.mount("/metrics", make_asgi_app())
     return app

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
 from pathlib import Path
 from typing import BinaryIO
@@ -9,20 +8,17 @@ from typing import BinaryIO
 import yaml
 from loguru import logger
 
+from src.atomic_file import atomic_write
 from src.exceptions import (
     InvalidFileNameError,
-    InvalidLabelListError,
     StageFileExistsError,
     UnsupportedFileError,
     VoiceExistsError,
 )
+from src.voices.labels import FIELD_BREAKERS
 
 RAW_AUDIO_DIR = "raw_audio"
-VOCAL_AUDIO_DIR = "step1/03_vocal"
-_VOCAL_LABEL_FILE = "step1/04_asr/03_vocal.list"
-_LABEL_CATEGORY = "03_vocal"
-_LABEL_STATES = frozenset({"pending", "approved", "rejected"})
-_LABEL_BREAKERS = ("|", "\t", "\n", "\r")
+_EMOTION_AUDIO_DIR = "ref_emotions"
 _VOICE_YAML = "voice.yaml"
 
 
@@ -55,15 +51,25 @@ def remove_voice(voices_dir: str, name: str) -> None:
 def save_stage_file(directory: Path, filename: str, stream: BinaryIO, accepts: frozenset[str]) -> None:
     if Path(filename).suffix.lower() not in accepts:
         raise UnsupportedFileError(f"이 단계에 올릴 수 없는 파일입니다: {filename}")
-    if any(ch in filename for ch in _LABEL_BREAKERS):
+    if any(ch in filename for ch in FIELD_BREAKERS):
         raise InvalidFileNameError(f"파일 이름에 쓸 수 없는 문자가 있습니다: {filename}")
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / filename
     if target.exists():
         raise StageFileExistsError(f"같은 이름의 파일이 이미 있습니다: {filename}")
-    with open(target, "wb") as f:
+    with atomic_write(target, binary=True) as f:
         shutil.copyfileobj(stream, f)
     logger.info("파일 저장: {}", target)
+
+
+def save_emotion_audio(voice_dir: Path, emotion: str, filename: str, stream: BinaryIO) -> Path:
+    directory = voice_dir / _EMOTION_AUDIO_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{emotion}_{filename}"
+    with atomic_write(target, binary=True) as f:
+        shutil.copyfileobj(stream, f)
+    logger.info("감정 기준 음성 저장: {}", target)
+    return target
 
 
 def remove_stage_file(directory: Path, filename: str) -> bool:
@@ -73,48 +79,3 @@ def remove_stage_file(directory: Path, filename: str) -> bool:
     target.unlink()
     logger.info("파일 삭제: {}", target)
     return True
-
-
-def save_label_list(voice_dir: Path, voice_dir_ref: str, stream: BinaryIO) -> int:
-    target = voice_dir / _VOCAL_LABEL_FILE
-    if target.exists():
-        raise StageFileExistsError("음성 인식 결과가 이미 있습니다. 지운 뒤에 올려 주세요")
-    vocal_dir = voice_dir / VOCAL_AUDIO_DIR
-    lines: list[str] = []
-    missing: list[str] = []
-    for number, raw in enumerate(stream.read().decode("utf-8").splitlines(), start=1):
-        if not raw.strip():
-            continue
-        parts = raw.split("|")
-        if len(parts) < 4:
-            raise InvalidLabelListError(f"{number}번째 줄의 형식이 맞지 않습니다")
-        name = re.split(r"[\\/]", parts[0].strip())[-1]
-        state = parts[4].strip() if len(parts) >= 5 and parts[4].strip() else "pending"
-        if state not in _LABEL_STATES:
-            raise InvalidLabelListError(f"{number}번째 줄의 상태가 올바르지 않습니다: {state}")
-        if not (vocal_dir / name).is_file():
-            missing.append(name)
-            continue
-        lines.append(f"{voice_dir_ref}/{VOCAL_AUDIO_DIR}/{name}|{_LABEL_CATEGORY}|{parts[2].strip()}| {parts[3].strip()}|{state}")
-    if missing:
-        raise InvalidLabelListError(f"목록이 가리키는 음성 {len(missing)}개가 학습용 음성에 없습니다: {', '.join(missing[:3])}")
-    if not lines:
-        raise InvalidLabelListError("목록에 올릴 줄이 없습니다")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("\n".join(lines), encoding="utf-8")
-    logger.info("음성 인식 목록 저장: {} ({}줄)", target, len(lines))
-    return len(lines)
-
-
-def remove_vocal_label(voice_dir: Path, filename: str) -> int:
-    label_path = voice_dir / _VOCAL_LABEL_FILE
-    if not label_path.is_file():
-        return 0
-    lines = label_path.read_text(encoding="utf-8").split("\n")
-    kept = [line for line in lines if Path(line.split("|", 1)[0]).name != filename]
-    removed = len(lines) - len(kept)
-    if removed:
-        label_path.write_text("\n".join(kept), encoding="utf-8")
-        logger.info("인식 목록에서 삭제: {} ({}줄)", filename, removed)
-    return removed
-

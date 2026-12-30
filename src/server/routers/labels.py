@@ -1,26 +1,22 @@
 from __future__ import annotations
 
 import mimetypes
-import os
-import tempfile
+from dataclasses import replace
 from pathlib import Path
 
-import soundfile as sf
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from loguru import logger
 from pydantic import BaseModel, Field, field_validator
 
-from src.server.context import ServiceContext
+from src.dataset.files import audio_duration
 from src.server.deletion import DeleteResult, delete_each
-from src.server.paths import validate_name
-from src.server.stage_access import require_idle, require_unreferenced
+from src.server.paths import PROJECT_ROOT, validate_name
+from src.server.stage_access import edit_voice, require_unreferenced
+from src.server.state import context_of
+from src.voices.labels import LABEL_STATES, read_labels, remove_labels, vocal_label_path, write_labels
 
 router = APIRouter()
-
-_PROJECT_ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-)
 
 
 def _reject_field_breakers(value: str) -> str:
@@ -50,85 +46,29 @@ class LabelsDelete(BaseModel):
     audio_files: list[str] = Field(min_length=1, max_length=1000)
 
 
-_LABEL_FILE = os.path.join("step1", "04_asr", "03_vocal.list")
-
-_VALID_STATES = {"pending", "approved", "rejected"}
-
-
-def get_label_path(voices_dir: str, voice_name: str) -> str:
-    return os.path.join(voices_dir, validate_name(voice_name, "voice 이름"), _LABEL_FILE)
+def _label_path_of(request: Request, name: str) -> Path:
+    return vocal_label_path(Path(context_of(request).config.voices_dir) / validate_name(name, "voice 이름"))
 
 
-def read_labels(label_path: str) -> list[dict]:
-    labels: list[dict] = []
-    with open(label_path, encoding="utf-8") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if not line:
-                continue
-            parts = line.split("|")
-            if len(parts) < 4:
-                continue
-            state = parts[4].strip() if len(parts) >= 5 else "pending"
-            if state not in _VALID_STATES:
-                state = "pending"
-            labels.append({
-                "path": parts[0],
-                "category": parts[1],
-                "lang": parts[2],
-                "text": parts[3].strip(),
-                "state": state,
-            })
-    return labels
+def _labels_missing(name: str) -> JSONResponse:
+    return JSONResponse(status_code=404, content={"message": f"라벨 파일을 찾을 수 없습니다: {name}"})
 
 
-def write_labels(label_path: str, labels: list[dict]) -> None:
-    dir_name = os.path.dirname(label_path)
-    fd, tmp_path = tempfile.mkstemp(dir=dir_name, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            for lb in labels:
-                state = lb.get("state", "pending")
-                f.write(
-                    f"{lb['path']}|{lb['category']}|{lb['lang']}"
-                    f"| {lb['text']}|{state}\n",
-                )
-        os.replace(tmp_path, label_path)
-    except BaseException:
-        os.unlink(tmp_path)
-        raise
-
-
-def _audio_duration(path: str) -> float | None:
-    if not os.path.isabs(path):
-        path = os.path.join(_PROJECT_ROOT, path)
-    try:
-        info = sf.info(path)
-        return round(info.frames / info.samplerate, 1)
-    except Exception:
-        return None
-
-
-def _get_context(request: Request) -> ServiceContext:
-    return request.app.state.context
+def _index_out_of_range(index: int, total: int) -> JSONResponse:
+    return JSONResponse(status_code=404, content={"message": f"인덱스 범위 초과: {index} (총 {total}개)"})
 
 
 @router.get("/voices/{name}/labels")
 async def list_labels(request: Request, name: str):
     """voice의 ASR 라벨 목록을 반환한다."""
-    ctx = _get_context(request)
-    label_path = get_label_path(ctx.config.voices_dir, name)
-
-    if not os.path.isfile(label_path):
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"라벨 파일을 찾을 수 없습니다: {name}"},
-        )
+    label_path = _label_path_of(request, name)
+    if not label_path.is_file():
+        return _labels_missing(name)
 
     labels = read_labels(label_path)
-    counts = {"pending": 0, "approved": 0, "rejected": 0}
-    for lb in labels:
-        counts[lb["state"]] = counts.get(lb["state"], 0) + 1
+    counts = dict.fromkeys(LABEL_STATES, 0)
+    for label in labels:
+        counts[label.state] += 1
 
     return JSONResponse(content={
         "voice": name,
@@ -137,13 +77,13 @@ async def list_labels(request: Request, name: str):
         "labels": [
             {
                 "index": i,
-                "audio_file": os.path.basename(lb["path"]),
-                "duration": _audio_duration(lb["path"]),
-                "lang": lb["lang"],
-                "text": lb["text"],
-                "state": lb["state"],
+                "audio_file": label.audio_file,
+                "duration": audio_duration(PROJECT_ROOT / label.path, 1),
+                "lang": label.lang,
+                "text": label.text,
+                "state": label.state,
             }
-            for i, lb in enumerate(labels)
+            for i, label in enumerate(labels)
         ],
     })
 
@@ -151,27 +91,16 @@ async def list_labels(request: Request, name: str):
 @router.get("/voices/{name}/labels/{index}/audio")
 async def get_label_audio(request: Request, name: str, index: int):
     """라벨에 해당하는 오디오 파일을 스트리밍한다."""
-    ctx = _get_context(request)
-    label_path = get_label_path(ctx.config.voices_dir, name)
-
-    if not os.path.isfile(label_path):
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"라벨 파일을 찾을 수 없습니다: {name}"},
-        )
+    label_path = _label_path_of(request, name)
+    if not label_path.is_file():
+        return _labels_missing(name)
 
     labels = read_labels(label_path)
-    if index < 0 or index >= len(labels):
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"인덱스 범위 초과: {index} (총 {len(labels)}개)"},
-        )
+    if not 0 <= index < len(labels):
+        return _index_out_of_range(index, len(labels))
 
-    audio_path = labels[index]["path"]
-    if not os.path.isabs(audio_path):
-        audio_path = os.path.join(_PROJECT_ROOT, audio_path)
-
-    if not os.path.isfile(audio_path):
+    audio_path = PROJECT_ROOT / labels[index].path
+    if not audio_path.is_file():
         return JSONResponse(
             status_code=404,
             content={"message": f"오디오 파일을 찾을 수 없습니다: {audio_path}"},
@@ -186,38 +115,25 @@ async def update_label(
     request: Request, name: str, index: int, body: LabelUpdateRequest,
 ):
     """라벨의 텍스트(및 언어)를 수정한다."""
-    require_idle(request, name)
-    ctx = _get_context(request)
-    label_path = get_label_path(ctx.config.voices_dir, name)
+    async with edit_voice(request, name):
+        label_path = _label_path_of(request, name)
+        if not label_path.is_file():
+            return _labels_missing(name)
 
-    if not os.path.isfile(label_path):
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"라벨 파일을 찾을 수 없습니다: {name}"},
-        )
+        labels = read_labels(label_path)
+        if not 0 <= index < len(labels):
+            return _index_out_of_range(index, len(labels))
 
-    labels = read_labels(label_path)
-    if index < 0 or index >= len(labels):
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"인덱스 범위 초과: {index} (총 {len(labels)}개)"},
-        )
+        lang = labels[index].lang if body.lang is None else body.lang
+        labels[index] = replace(labels[index], text=body.text, lang=lang)
+        write_labels(label_path, labels)
 
-    labels[index]["text"] = body.text
-    if body.lang is not None:
-        labels[index]["lang"] = body.lang
-
-    write_labels(label_path, labels)
-    logger.info(
-        "라벨 수정: voice={}, index={}, text='{}'",
-        name, index, body.text,
-    )
-
+    logger.info("라벨 수정: voice={}, index={}, text='{}'", name, index, body.text)
     return JSONResponse(content={
         "message": "수정 완료",
         "index": index,
         "text": body.text,
-        "lang": labels[index]["lang"],
+        "lang": lang,
     })
 
 
@@ -226,40 +142,29 @@ async def update_label_state(
     request: Request, name: str, index: int, body: LabelStateRequest,
 ):
     """라벨의 상태를 변경한다 (pending/approved/rejected)."""
-    if body.state not in _VALID_STATES:
+    if body.state not in LABEL_STATES:
         return JSONResponse(
             status_code=400,
             content={
                 "message": f"유효하지 않은 상태: {body.state}"
-                f" (허용: {', '.join(sorted(_VALID_STATES))})",
+                f" (허용: {', '.join(sorted(LABEL_STATES))})",
             },
         )
 
-    require_idle(request, name)
-    ctx = _get_context(request)
-    label_path = get_label_path(ctx.config.voices_dir, name)
+    async with edit_voice(request, name):
+        label_path = _label_path_of(request, name)
+        if not label_path.is_file():
+            return _labels_missing(name)
 
-    if not os.path.isfile(label_path):
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"라벨 파일을 찾을 수 없습니다: {name}"},
-        )
+        labels = read_labels(label_path)
+        if not 0 <= index < len(labels):
+            return _index_out_of_range(index, len(labels))
 
-    labels = read_labels(label_path)
-    if index < 0 or index >= len(labels):
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"인덱스 범위 초과: {index} (총 {len(labels)}개)"},
-        )
+        old_state = labels[index].state
+        labels[index] = replace(labels[index], state=body.state)
+        write_labels(label_path, labels)
 
-    old_state = labels[index]["state"]
-    labels[index]["state"] = body.state
-    write_labels(label_path, labels)
-    logger.info(
-        "라벨 상태 변경: voice={}, index={}, {} → {}",
-        name, index, old_state, body.state,
-    )
-
+    logger.info("라벨 상태 변경: voice={}, index={}, {} → {}", name, index, old_state, body.state)
     return JSONResponse(content={
         "message": "상태 변경 완료",
         "index": index,
@@ -271,23 +176,20 @@ async def update_label_state(
 @router.delete("/voices/{name}/labels", response_model=DeleteResult)
 async def delete_labels(request: Request, name: str, body: LabelsDelete) -> DeleteResult:
     """라벨들을 그 오디오 파일과 함께 삭제한다. 목록에 없거나 합성이 쓰고 있는 음성은 지우지 않고 ``failed`` 에 담는다."""
-    require_idle(request, name)
-    ctx = _get_context(request)
-    label_path = get_label_path(ctx.config.voices_dir, name)
-    if not os.path.isfile(label_path):
-        raise HTTPException(404, detail=f"라벨 파일을 찾을 수 없습니다: {name}")
+    async with edit_voice(request, name):
+        label_path = _label_path_of(request, name)
+        if not label_path.is_file():
+            raise HTTPException(404, detail=f"라벨 파일을 찾을 수 없습니다: {name}")
+        voice_dir = Path(context_of(request).config.voices_dir) / name
 
-    async def delete(audio_file: str) -> None:
-        labels = read_labels(label_path)
-        targets = {lb["path"] for lb in labels if os.path.basename(lb["path"]) == audio_file}
-        if not targets:
-            raise HTTPException(404, detail=f"라벨을 찾을 수 없습니다: {audio_file}")
-        paths = [Path(_PROJECT_ROOT, target) for target in targets]
-        for path in paths:
-            require_unreferenced(Path(ctx.config.voices_dir) / name, path)
-        for path in paths:
-            path.unlink(missing_ok=True)
-        write_labels(label_path, [lb for lb in labels if lb["path"] not in targets])
-        logger.info("라벨 삭제: voice={}, audio_file={}", name, audio_file)
+        async def delete(audio_file: str) -> None:
+            paths = {PROJECT_ROOT / label.path for label in read_labels(label_path) if label.audio_file == audio_file}
+            if not paths:
+                raise HTTPException(404, detail=f"라벨을 찾을 수 없습니다: {audio_file}")
+            for path in paths:
+                require_unreferenced(voice_dir, path)
+            for path in paths:
+                path.unlink(missing_ok=True)
+            remove_labels(label_path, audio_file)
 
-    return await delete_each(body.audio_files, delete)
+        return await delete_each(body.audio_files, delete)

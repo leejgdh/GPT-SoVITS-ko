@@ -3,18 +3,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from src.server.context import ServiceContext
+from src.server.state import context_of
 
 router = APIRouter()
 
 
-def _get_context(request: Request) -> ServiceContext:
-    return request.app.state.context
-
-
 @router.get("/voices", description="등록된 voice 목록을 반환한다.")
 async def list_voices(request: Request):
-    ctx = _get_context(request)
+    ctx = context_of(request)
     voices = [
         {"name": p.name, "version": p.version, "ref_lang": p.ref_lang, "available": p.available}
         for p in ctx.voices.values()
@@ -29,7 +25,7 @@ async def list_voices(request: Request):
 
 @router.get("/voices/{name}", description="특정 voice의 상세 정보를 반환한다.")
 async def get_voice(request: Request, name: str):
-    ctx = _get_context(request)
+    ctx = context_of(request)
     profile = ctx.get_voice_profile(name)
     if profile is None:
         return JSONResponse(

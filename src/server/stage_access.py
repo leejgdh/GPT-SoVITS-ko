@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 
 from src.config.voice import load_voice_profile
 from src.dataset.stages import STAGES, Stage
-from src.server.context import ServiceContext
+from src.exceptions import VoiceBusyError
 from src.server.paths import validate_name
+from src.server.state import context_of, voice_access_of
 
 
 def voice_dir_of(request: Request, name: str) -> Path:
-    ctx: ServiceContext = request.app.state.context
-    voice_dir = Path(ctx.config.voices_dir) / validate_name(name, "voice 이름")
+    voice_dir = Path(context_of(request).config.voices_dir) / validate_name(name, "voice 이름")
     if not voice_dir.is_dir():
         raise HTTPException(404, detail=f"voice '{name}' 폴더가 없습니다")
     return voice_dir
@@ -39,9 +41,13 @@ def stage_dir_of(voice_dir: Path, stage: Stage, version: str | None, *, create: 
     return directory
 
 
-def require_idle(request: Request, name: str) -> None:
-    if request.app.state.jobs.is_voice_busy(name):
-        raise HTTPException(409, detail=f"voice '{name}' 에 대기 중이거나 실행 중인 job 이 있습니다")
+@asynccontextmanager
+async def edit_voice(request: Request, name: str) -> AsyncIterator[None]:
+    try:
+        async with voice_access_of(request).edit(name):
+            yield
+    except VoiceBusyError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
 
 
 def require_unreferenced(voice_dir: Path, target: Path) -> None:

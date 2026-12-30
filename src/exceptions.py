@@ -29,6 +29,10 @@ class VoiceExistsError(TTSServiceError):
     pass
 
 
+class VoiceBusyError(TTSServiceError):
+    pass
+
+
 class UnsupportedFileError(TTSServiceError):
     pass
 
@@ -61,6 +65,7 @@ __all__ = [
     "SynthesisError",
     "SynthesisSuspendedError",
     "VoiceExistsError",
+    "VoiceBusyError",
     "UnsupportedFileError",
     "StageFileExistsError",
     "InvalidFileNameError",

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import os
 import re
 from pathlib import Path
@@ -16,12 +15,14 @@ from src.exceptions import (
     UnsupportedFileError,
     VoiceExistsError,
 )
-from src.server.context import ServiceContext
+from src.server.blocking import run_blocking
 from src.server.deletion import DeleteResult, delete_each
 from src.server.paths import validate_name
-from src.server.stage_access import require_idle, require_unreferenced, stage_dir_of, stage_of, voice_dir_of
+from src.server.stage_access import edit_voice, require_unreferenced, stage_dir_of, stage_of, voice_dir_of
+from src.server.state import context_of
 from src.voices.cleanup import CleanupPlan, execute_cleanup, plan_cleanup
-from src.voices.workspace import create_voice, remove_stage_file, remove_vocal_label, save_label_list, save_stage_file
+from src.voices.labels import import_labels, remove_labels, vocal_label_path
+from src.voices.workspace import create_voice, remove_stage_file, save_stage_file
 
 router = APIRouter(tags=["voice-manage"])
 
@@ -79,10 +80,6 @@ class CleanupResult(BaseModel):
     total_bytes: int
 
 
-def _context(request: Request) -> ServiceContext:
-    return request.app.state.context
-
-
 def _result(voice_dir: Path, plan: CleanupPlan, executed: bool) -> CleanupResult:
     def rel(path: str) -> str:
         return os.path.relpath(path, voice_dir)
@@ -98,9 +95,9 @@ def _result(voice_dir: Path, plan: CleanupPlan, executed: bool) -> CleanupResult
 @router.post("/voices", status_code=201, response_model=VoiceCreated)
 async def create_voice_endpoint(request: Request, body: CreateVoiceRequest) -> VoiceCreated:
     """새 voice 폴더를 만든다. 학습이 끝나기 전까지 ``available`` 은 false 다."""
-    ctx = _context(request)
+    ctx = context_of(request)
     try:
-        await asyncio.to_thread(create_voice, ctx.config.voices_dir, body.name)
+        await run_blocking(create_voice, ctx.config.voices_dir, body.name)
     except VoiceExistsError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     await ctx.reload_voices()
@@ -110,7 +107,7 @@ async def create_voice_endpoint(request: Request, body: CreateVoiceRequest) -> V
 @router.post("/voices/reload", response_model=VoicesReloaded)
 async def reload_voices(request: Request) -> VoicesReloaded:
     """voice 폴더를 다시 읽는다. 학습이 끝난 voice 를 합성에 반영할 때 쓴다."""
-    return VoicesReloaded(voices=await _context(request).reload_voices())
+    return VoicesReloaded(voices=await context_of(request).reload_voices())
 
 
 @router.delete("/voices", response_model=DeleteResult)
@@ -118,9 +115,9 @@ async def delete_voices(request: Request, body: VoicesDelete) -> DeleteResult:
     """voice 들을 학습 자료 · 산출물째 지운다. 없거나 대기 · 실행 중인 job 이 있는 voice 는 지우지 않고 ``failed`` 에 담는다."""
 
     async def delete(name: str) -> None:
-        voice_dir_of(request, name)
-        require_idle(request, name)
-        await _context(request).delete_voice(name)
+        async with edit_voice(request, name):
+            voice_dir_of(request, name)
+            await context_of(request).delete_voice(name)
 
     return await delete_each(body.names, delete)
 
@@ -133,30 +130,30 @@ async def upload_stage_files(
 
     ``asr`` 단계는 음성 인식 목록(``파일|구분|언어|문장[|상태]``)을 받아 학습용 음성의 경로로 맞춰 저장한다.
     """
-    voice_dir = voice_dir_of(request, name)
     spec = stage_of(stage)
     if not spec.accepts:
         raise HTTPException(400, detail=f"단계 '{stage}' 에는 파일을 올릴 수 없습니다")
-    require_idle(request, name)
-    directory = stage_dir_of(voice_dir, spec, version, create=True)
-    ctx: ServiceContext = request.app.state.context
-    saved: list[str] = []
-    for upload in files:
-        filename = validate_name(os.path.basename(upload.filename or ""), "파일명")
-        try:
-            if stage == "asr":
-                await asyncio.to_thread(save_label_list, voice_dir, os.path.join(ctx.config.voices_dir, name), upload.file)
-                filename = "03_vocal.list"
-            else:
-                await asyncio.to_thread(save_stage_file, directory, filename, upload.file, spec.accepts)
-        except UnsupportedFileError as exc:
-            raise HTTPException(415, detail=str(exc)) from exc
-        except (InvalidFileNameError, InvalidLabelListError) as exc:
-            raise HTTPException(400, detail=str(exc)) from exc
-        except StageFileExistsError as exc:
-            raise HTTPException(409, detail=str(exc)) from exc
-        saved.append(filename)
-    return FilesUploaded(saved=saved)
+    async with edit_voice(request, name):
+        voice_dir = voice_dir_of(request, name)
+        directory = stage_dir_of(voice_dir, spec, version, create=True)
+        saved: list[str] = []
+        for upload in files:
+            filename = validate_name(os.path.basename(upload.filename or ""), "파일명")
+            try:
+                if stage == "asr":
+                    voice_dir_ref = os.path.join(context_of(request).config.voices_dir, name)
+                    await run_blocking(import_labels, voice_dir, voice_dir_ref, upload.file)
+                    filename = vocal_label_path(voice_dir).name
+                else:
+                    await run_blocking(save_stage_file, directory, filename, upload.file, spec.accepts)
+            except UnsupportedFileError as exc:
+                raise HTTPException(415, detail=str(exc)) from exc
+            except (InvalidFileNameError, InvalidLabelListError) as exc:
+                raise HTTPException(400, detail=str(exc)) from exc
+            except StageFileExistsError as exc:
+                raise HTTPException(409, detail=str(exc)) from exc
+            saved.append(filename)
+        return FilesUploaded(saved=saved)
 
 
 @router.delete("/voices/{name}/dataset/{stage}/files", response_model=DeleteResult)
@@ -167,36 +164,39 @@ async def delete_stage_files(
 
     없거나 합성이 쓰고 있는 파일은 지우지 않고 ``failed`` 에 담는다.
     """
-    voice_dir = voice_dir_of(request, name)
     spec = stage_of(stage)
     if not spec.accepts:
         raise HTTPException(400, detail=f"단계 '{stage}' 의 파일은 지울 수 없습니다")
-    require_idle(request, name)
-    directory = stage_dir_of(voice_dir, spec, version)
+    async with edit_voice(request, name):
+        voice_dir = voice_dir_of(request, name)
+        directory = stage_dir_of(voice_dir, spec, version)
+        label_path = vocal_label_path(voice_dir)
 
-    async def delete(filename: str) -> None:
-        require_unreferenced(voice_dir, directory / validate_name(filename, "파일명"))
-        if not await asyncio.to_thread(remove_stage_file, directory, filename):
-            raise HTTPException(404, detail=f"파일 없음: {filename}")
-        if stage == "vocal":
-            await asyncio.to_thread(remove_vocal_label, voice_dir, filename)
+        async def delete(filename: str) -> None:
+            require_unreferenced(voice_dir, directory / validate_name(filename, "파일명"))
+            if not await run_blocking(remove_stage_file, directory, filename):
+                raise HTTPException(404, detail=f"파일 없음: {filename}")
+            if stage == "vocal" and label_path.is_file():
+                await run_blocking(remove_labels, label_path, filename)
 
-    return await delete_each(body.files, delete)
+        return await delete_each(body.files, delete)
 
 
 @router.post("/voices/{name}/cleanup", response_model=CleanupResult)
 async def cleanup_voice(request: Request, name: str, body: CleanupRequest) -> CleanupResult:
     """학습 산출물을 정리한다. ``dry_run`` 이면 삭제 대상만 돌려주고 지우지 않는다."""
-    voice_dir = voice_dir_of(request, name)
-    if not body.dry_run:
-        require_idle(request, name)
+    if body.dry_run:
+        voice_dir = voice_dir_of(request, name)
+        return _result(voice_dir, await _plan(voice_dir, body), executed=False)
+    async with edit_voice(request, name):
+        voice_dir = voice_dir_of(request, name)
+        plan = await _plan(voice_dir, body)
+        await run_blocking(execute_cleanup, str(voice_dir), plan)
+        return _result(voice_dir, plan, executed=True)
+
+
+async def _plan(voice_dir: Path, body: CleanupRequest) -> CleanupPlan:
     try:
-        plan = await asyncio.to_thread(
-            plan_cleanup, str(voice_dir), keep_raw=body.keep_raw, keep_asr=body.keep_asr,
-        )
+        return await run_blocking(plan_cleanup, str(voice_dir), keep_raw=body.keep_raw, keep_asr=body.keep_asr)
     except CleanupError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
-    if not body.dry_run:
-        require_idle(request, name)
-        await asyncio.to_thread(execute_cleanup, str(voice_dir), plan)
-    return _result(voice_dir, plan, executed=not body.dry_run)

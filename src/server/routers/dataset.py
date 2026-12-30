@@ -1,8 +1,6 @@
 """voice 별 학습 데이터(단계별 산출물) 열람 API — 읽기 전용."""
 from __future__ import annotations
 
-from pathlib import Path
-
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
