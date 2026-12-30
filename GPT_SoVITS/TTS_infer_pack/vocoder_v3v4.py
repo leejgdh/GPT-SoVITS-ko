@@ -1,15 +1,8 @@
-"""v3/v4 Vocoder 합성 모듈.
-
-SynthesizerTrnV3 모델 로딩, BigVGAN/Generator vocoder 초기화,
-그리고 vocoder 기반 오디오 합성 로직을 담당한다.
-"""
 from __future__ import annotations
 
-import math
 import os
 from typing import List
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -19,10 +12,9 @@ from module.models import SynthesizerTrnV3, Generator
 from loguru import logger
 from peft import LoraConfig, get_peft_model
 from process_ckpt import load_sovits_new
+from TTS_infer_pack.reference import Reference
 
 now_dir = os.getcwd()
-
-# ── mel spectrogram 함수 ──
 
 spec_min = -12
 spec_max = 2
@@ -65,8 +57,6 @@ mel_fn_v4 = lambda x: mel_spectrogram_torch(
 )
 
 
-# ── 모델 로딩 ──
-
 
 def load_v3v4_vits(
     weights_path: str,
@@ -77,7 +67,6 @@ def load_v3v4_vits(
     device,
     is_half: bool,
 ) -> SynthesizerTrnV3:
-    """SynthesizerTrnV3 모델을 로드한다. LoRA 가중치가 있으면 병합한다."""
     from process_ckpt import get_sovits_version_from_path_fast
 
     _, _, if_lora_v3 = get_sovits_version_from_path_fast(weights_path)
@@ -136,11 +125,6 @@ def init_vocoder(
     is_half: bool,
     existing_vocoder=None,
 ) -> tuple:
-    """v3/v4 vocoder를 초기화한다.
-
-    Returns:
-        (vocoder_model, vocoder_configs_dict)
-    """
     if version == "v3":
         if existing_vocoder is not None and existing_vocoder.__class__.__name__ == "BigVGAN":
             return existing_vocoder, _vocoder_configs_v3()
@@ -214,14 +198,12 @@ def _vocoder_configs_v4() -> dict:
     }
 
 
-# ── 합성 ──
-
 
 def vocoder_synthesis(
     vits_model,
     vocoder,
     vocoder_configs: dict,
-    prompt_cache: dict,
+    reference: Reference,
     precision: torch.dtype,
     configs,
     semantic_tokens: torch.Tensor,
@@ -231,18 +213,13 @@ def vocoder_synthesis(
     sample_steps: int = 32,
     resample_fn=None,
 ) -> torch.Tensor:
-    """v3/v4 vocoder 단일 합성."""
-    prompt_semantic_tokens = prompt_cache["prompt_semantic"].unsqueeze(0).unsqueeze(0).to(configs.device)
-    prompt_phones = torch.LongTensor(prompt_cache["phones"]).unsqueeze(0).to(configs.device)
-    raw_entry = prompt_cache["refer_spec"][0]
-    if isinstance(raw_entry, tuple):
-        raw_entry = raw_entry[0]
-    refer_spec = raw_entry.to(dtype=precision, device=configs.device)
+    prompt_semantic_tokens = reference.style.semantic.unsqueeze(0).unsqueeze(0).to(configs.device)
+    prompt_phones = torch.LongTensor(reference.prompt.features.phones).unsqueeze(0).to(configs.device)
+    refer_spec = reference.timbre.spectrogram.to(dtype=precision, device=configs.device)
 
     fea_ref, ge = vits_model.decode_encp(prompt_semantic_tokens, prompt_phones, refer_spec)
-    ref_audio: torch.Tensor = prompt_cache["raw_audio"]
-    ref_sr = prompt_cache["raw_sr"]
-    ref_audio = ref_audio.to(configs.device).float()
+    ref_sr = reference.timbre.raw_rate
+    ref_audio = reference.timbre.raw_audio.to(configs.device).float()
     if ref_audio.shape[0] == 2:
         ref_audio = ref_audio.mean(0).unsqueeze(0)
 
@@ -303,7 +280,7 @@ def vocoder_synthesis_batched(
     vits_model,
     vocoder,
     vocoder_configs: dict,
-    prompt_cache: dict,
+    reference: Reference,
     precision: torch.dtype,
     configs,
     idx_list: List[int],
@@ -314,18 +291,13 @@ def vocoder_synthesis_batched(
     resample_fn=None,
     sola_fn=None,
 ) -> List[torch.Tensor]:
-    """v3/v4 vocoder 배치 병렬 합성."""
-    prompt_semantic_tokens = prompt_cache["prompt_semantic"].unsqueeze(0).unsqueeze(0).to(configs.device)
-    prompt_phones = torch.LongTensor(prompt_cache["phones"]).unsqueeze(0).to(configs.device)
-    raw_entry = prompt_cache["refer_spec"][0]
-    if isinstance(raw_entry, tuple):
-        raw_entry = raw_entry[0]
-    refer_spec = raw_entry.to(dtype=precision, device=configs.device)
+    prompt_semantic_tokens = reference.style.semantic.unsqueeze(0).unsqueeze(0).to(configs.device)
+    prompt_phones = torch.LongTensor(reference.prompt.features.phones).unsqueeze(0).to(configs.device)
+    refer_spec = reference.timbre.spectrogram.to(dtype=precision, device=configs.device)
 
     fea_ref, ge = vits_model.decode_encp(prompt_semantic_tokens, prompt_phones, refer_spec)
-    ref_audio: torch.Tensor = prompt_cache["raw_audio"]
-    ref_sr = prompt_cache["raw_sr"]
-    ref_audio = ref_audio.to(configs.device).float()
+    ref_sr = reference.timbre.raw_rate
+    ref_audio = reference.timbre.raw_audio.to(configs.device).float()
     if ref_audio.shape[0] == 2:
         ref_audio = ref_audio.mean(0).unsqueeze(0)
 
@@ -353,7 +325,6 @@ def vocoder_synthesis_batched(
 
     mel2 = mel2.to(precision)
 
-    # batched inference
     overlapped_len = vocoder_configs["overlapped_len"]
     feat_chunks = []
     feat_lens = []

@@ -5,7 +5,6 @@ import random
 import sys
 import time
 from collections.abc import Iterator
-from copy import deepcopy
 from dataclasses import dataclass
 from typing import List, Union
 
@@ -16,7 +15,6 @@ import torch
 import torch.nn.functional as F
 import soundfile as sf
 import torchaudio
-import yaml
 from tqdm import tqdm
 
 now_dir = os.getcwd()
@@ -36,6 +34,16 @@ try:
     from tools.audio.super_res import AP_BWE
 except ImportError:
     AP_BWE = None
+from tools.utils.file_stamp import FileStamp
+from TTS_infer_pack.reference import (
+    PromptKey,
+    PromptText,
+    Reference,
+    SpectrogramFormat,
+    StyleReference,
+    TimbreReference,
+    codec_fingerprint,
+)
 from TTS_infer_pack.text_segmentation_method import splits
 from TTS_infer_pack.TextPreprocessor import TextPreprocessor
 from TTS_infer_pack.TTS_config import TTS_Config, DictToAttrRecursive
@@ -119,18 +127,10 @@ class TTS:
 
         self.text_preprocessor: TextPreprocessor = TextPreprocessor(self.configs.device)
 
-        self.prompt_cache: dict = {
-            "ref_audio_path": None,
-            "timbre_ref_audio_path": None,
-            "prompt_semantic": None,
-            "refer_spec": [],
-            "prompt_text": None,
-            "prompt_lang": None,
-            "phones": None,
-            "bert_features": None,
-            "norm_text": None,
-            "aux_ref_audio_paths": [],
-        }
+        self._codec: str = ""
+        self._style: StyleReference | None = None
+        self._timbre: TimbreReference | None = None
+        self._prompt: PromptText | None = None
 
         self._init_models()
 
@@ -219,6 +219,7 @@ class TTS:
             )
 
         self.is_v2pro = model_version in {"v2Pro", "v2ProPlus"}
+        self._codec = codec_fingerprint(self.vits_model)
         self.configs.save_configs()
 
     def init_t2s_weights(self, weights_path: str):
@@ -251,7 +252,6 @@ class TTS:
         self.text_preprocessor.korean_bert = (
             KoreanBert(name, self.configs.device, is_half=self.configs.is_half) if name is not None else None
         )
-        self.prompt_cache["prompt_text"] = None
 
     def init_sr_model(self):
         if self.sr_model is not None:
@@ -311,71 +311,81 @@ class TTS:
         if self.sr_model is not None:
             self.sr_model = self.sr_model.to(device)
 
-    def _set_style_ref(self, ref_audio_path: str):
-        if ref_audio_path == self.prompt_cache["ref_audio_path"]:
-            return
-        self._set_prompt_semantic(ref_audio_path)
-        self.prompt_cache["ref_audio_path"] = ref_audio_path
+    def _reference(self, style_path: str, timbre_path: str, prompt_text: str, prompt_lang: str) -> Reference:
+        for path in (style_path, timbre_path):
+            if not os.path.exists(path):
+                raise ValueError(f"{path} not exists")
+        return Reference(
+            style=self._style_of(style_path),
+            timbre=self._timbre_of(timbre_path),
+            prompt=self._prompt_of(prompt_text, prompt_lang) if prompt_text else None,
+        )
 
-    def _set_timbre_ref(self, ref_audio_path: str):
-        lacks_speaker_audio = self.is_v2pro and self.prompt_cache["refer_spec"] and self.prompt_cache["refer_spec"][0][1] is None
-        if ref_audio_path == self.prompt_cache["timbre_ref_audio_path"] and not lacks_speaker_audio:
-            return
-        self._set_ref_spec(ref_audio_path)
-        self.prompt_cache["timbre_ref_audio_path"] = ref_audio_path
+    def _style_of(self, path: str) -> StyleReference:
+        source = FileStamp.of(path)
+        if self._style is None or (self._style.source, self._style.codec) != (source, self._codec):
+            self._style = StyleReference(source, self._codec, self._extract_semantic(path))
+        return self._style
 
-    def _set_ref_spec(self, ref_audio_path):
-        spec_audio = self._get_ref_spec(ref_audio_path)
-        if self.prompt_cache["refer_spec"] in [[], None]:
-            self.prompt_cache["refer_spec"] = [spec_audio]
-        else:
-            self.prompt_cache["refer_spec"][0] = spec_audio
+    def _timbre_of(self, path: str) -> TimbreReference:
+        source = FileStamp.of(path)
+        spec_format = SpectrogramFormat(
+            sampling_rate=self.configs.sampling_rate,
+            filter_length=self.configs.filter_length,
+            hop_length=self.configs.hop_length,
+            win_length=self.configs.win_length,
+            with_speaker_audio=self.is_v2pro,
+        )
+        if self._timbre is None or (self._timbre.source, self._timbre.format) != (source, spec_format):
+            self._timbre = self._read_timbre(source, spec_format)
+        return self._timbre
 
-    def _get_ref_spec(self, ref_audio_path):
-        data, raw_sr = sf.read(ref_audio_path, dtype="float32")
+    def _prompt_of(self, text: str, language: str) -> PromptText:
+        text = text.strip("\n")
+        if text[-1] not in splits:
+            text += "。" if language != "en" else "."
+        logger.debug("실제 입력된 참고 텍스트: {}", text)
+        bert = self.text_preprocessor.korean_bert
+        key = PromptKey(text, language, self.configs.version, bert.name if bert is not None else None)
+        if self._prompt is None or self._prompt.key != key:
+            self._prompt = PromptText(key, self.text_preprocessor.extract_features(text, language, key.version))
+        return self._prompt
+
+    def _read_timbre(self, source: FileStamp, spec_format: SpectrogramFormat) -> TimbreReference:
+        data, raw_rate = sf.read(source.path, dtype="float32")
         raw_audio = torch.from_numpy(data).unsqueeze(0) if data.ndim == 1 else torch.from_numpy(data.T)
         raw_audio = raw_audio.to(self.configs.device).float()
-        self.prompt_cache["raw_audio"] = raw_audio
-        self.prompt_cache["raw_sr"] = raw_sr
 
-        if raw_sr != self.configs.sampling_rate:
-            audio = raw_audio.to(self.configs.device)
-            if audio.shape[0] == 2:
-                audio = audio.mean(0).unsqueeze(0)
-            audio = resample(audio, raw_sr, self.configs.sampling_rate, self.configs.device)
-        else:
-            audio = raw_audio.to(self.configs.device)
-            if audio.shape[0] == 2:
-                audio = audio.mean(0).unsqueeze(0)
+        audio = raw_audio.mean(0).unsqueeze(0) if raw_audio.shape[0] == 2 else raw_audio.clone()
+        if raw_rate != spec_format.sampling_rate:
+            audio = resample(audio, raw_rate, spec_format.sampling_rate, self.configs.device)
 
         maxx = audio.abs().max()
         if maxx > 1:
             audio /= min(2, maxx)
-        spec = spectrogram_torch(
+        spectrogram = spectrogram_torch(
             audio,
-            self.configs.filter_length,
-            self.configs.sampling_rate,
-            self.configs.hop_length,
-            self.configs.win_length,
+            spec_format.filter_length,
+            spec_format.sampling_rate,
+            spec_format.hop_length,
+            spec_format.win_length,
             center=False,
         )
+        speaker_audio = None
+        if spec_format.with_speaker_audio:
+            speaker_audio = resample(audio, spec_format.sampling_rate, 16000, self.configs.device)
         if self.configs.is_half:
-            spec = spec.half()
-        if self.is_v2pro:
-            audio = resample(audio, self.configs.sampling_rate, 16000, self.configs.device)
-            if self.configs.is_half:
-                audio = audio.half()
-        else:
-            audio = None
-        return spec, audio
+            spectrogram = spectrogram.half()
+            speaker_audio = speaker_audio.half() if speaker_audio is not None else None
+        return TimbreReference(source, spec_format, spectrogram, speaker_audio, raw_audio, raw_rate)
 
-    def _set_prompt_semantic(self, ref_wav_path: str):
+    def _extract_semantic(self, path: str) -> torch.Tensor:
         zero_wav = np.zeros(
             int(self.configs.sampling_rate * 0.3),
             dtype=np.float16 if self.configs.is_half else np.float32,
         )
         with torch.no_grad():
-            wav16k, sr = librosa.load(ref_wav_path, sr=16000)
+            wav16k, sr = librosa.load(path, sr=16000)
             if wav16k.shape[0] > 160000 or wav16k.shape[0] < 48000:
                 raise OSError("참조 오디오가 3~10초 범위 밖입니다, 교체해주세요")
             wav16k = torch.from_numpy(wav16k)
@@ -391,8 +401,7 @@ class TTS:
                 1, 2
             )
             codes = self.vits_model.extract_latent(hubert_feature)
-            prompt_semantic = codes[0, 0].to(self.configs.device)
-            self.prompt_cache["prompt_semantic"] = prompt_semantic
+            return codes[0, 0].to(self.configs.device)
 
     def batch_sequences(self, sequences: List[torch.Tensor], axis: int = 0, pad_value: int = 0, max_length: int = None):
         seq = sequences[0]
@@ -418,7 +427,7 @@ class TTS:
     def to_batch(
         self,
         data: list,
-        prompt_data: dict = None,
+        prompt: PromptText | None = None,
         batch_size: int = 5,
         threshold: float = 0.75,
         split_bucket: bool = True,
@@ -470,11 +479,11 @@ class TTS:
             all_bert_max_len = 0
             all_phones_max_len = 0
             for item in item_list:
-                if prompt_data is not None:
-                    all_bert_features = torch.cat([prompt_data["bert_features"], item.bert_features], 1).to(
+                if prompt is not None:
+                    all_bert_features = torch.cat([prompt.features.bert_features, item.bert_features], 1).to(
                         dtype=precision, device=device
                     )
-                    all_phones = torch.LongTensor(prompt_data["phones"] + item.phones).to(device)
+                    all_phones = torch.LongTensor(prompt.features.phones + item.phones).to(device)
                     phones = torch.LongTensor(item.phones).to(device)
                 else:
                     all_bert_features = item.bert_features.to(dtype=precision, device=device)
@@ -529,7 +538,6 @@ class TTS:
         text_lang: str = inputs.get("text_lang", "")
         ref_audio_path: str = inputs.get("ref_audio_path", "")
         timbre_ref_audio_path: str = inputs.get("timbre_ref_audio_path") or ref_audio_path
-        aux_ref_audio_paths: list = inputs.get("aux_ref_audio_paths", [])
         prompt_text: str = inputs.get("prompt_text", "")
         prompt_lang: str = inputs.get("prompt_lang", "")
         top_k: int = inputs.get("top_k", 15)
@@ -544,7 +552,7 @@ class TTS:
         fragment_interval = inputs.get("fragment_interval", 0.3)
         seed = inputs.get("seed", -1)
         seed = -1 if seed in ["", None] else seed
-        actual_seed = set_seed(seed)
+        set_seed(seed)
         parallel_infer = inputs.get("parallel_infer", True)
         repetition_penalty = inputs.get("repetition_penalty", 1.35)
         sample_steps = inputs.get("sample_steps", 32)
@@ -597,9 +605,7 @@ class TTS:
         else:
             logger.info("버킷 처리 모드 비활성화됨")
 
-        no_prompt_text = False
-        if prompt_text in [None, ""]:
-            no_prompt_text = True
+        no_prompt_text = prompt_text in [None, ""]
 
         assert text_lang in self.configs.languages
         if not no_prompt_text:
@@ -608,49 +614,13 @@ class TTS:
         if no_prompt_text and self.configs.use_vocoder:
             raise NO_PROMPT_ERROR("prompt_text cannot be empty when using SoVITS_V3/V4")
 
-        if ref_audio_path in [None, ""] and (
-            (self.prompt_cache["prompt_semantic"] is None) or (self.prompt_cache["refer_spec"] in [None, []])
-        ):
-            raise ValueError(
-                "ref_audio_path cannot be empty, when no reference audio has been used yet"
-            )
+        if not ref_audio_path:
+            raise ValueError("ref_audio_path cannot be empty")
 
         t0 = time.perf_counter()
-        if ref_audio_path not in [None, ""]:
-            for path in (ref_audio_path, timbre_ref_audio_path):
-                if not os.path.exists(path):
-                    raise ValueError(f"{path} not exists")
-            self._set_style_ref(ref_audio_path)
-            self._set_timbre_ref(timbre_ref_audio_path)
-
-        aux_ref_audio_paths = aux_ref_audio_paths if aux_ref_audio_paths is not None else []
-        paths = set(aux_ref_audio_paths) & set(self.prompt_cache["aux_ref_audio_paths"])
-        if not (len(list(paths)) == len(aux_ref_audio_paths) == len(self.prompt_cache["aux_ref_audio_paths"])):
-            self.prompt_cache["aux_ref_audio_paths"] = aux_ref_audio_paths
-            self.prompt_cache["refer_spec"] = [self.prompt_cache["refer_spec"][0]]
-            for path in aux_ref_audio_paths:
-                if path in [None, ""]:
-                    continue
-                if not os.path.exists(path):
-                    logger.warning("오디오 파일 없음, 건너뜀: {}", path)
-                    continue
-                self.prompt_cache["refer_spec"].append(self._get_ref_spec(path))
-
-        if not no_prompt_text:
-            prompt_text = prompt_text.strip("\n")
-            if prompt_text[-1] not in splits:
-                prompt_text += "。" if prompt_lang != "en" else "."
-            logger.debug("실제 입력된 참고 텍스트: {}", prompt_text)
-            if self.prompt_cache["prompt_text"] != prompt_text:
-                features = self.text_preprocessor.extract_features(prompt_text, prompt_lang, self.configs.version)
-                self.prompt_cache["prompt_text"] = prompt_text
-                self.prompt_cache["prompt_lang"] = prompt_lang
-                self.prompt_cache["phones"] = features.phones
-                self.prompt_cache["bert_features"] = features.bert_features
-                self.prompt_cache["norm_text"] = features.norm_text
+        reference = self._reference(ref_audio_path, timbre_ref_audio_path, prompt_text, prompt_lang)
 
         t1 = time.perf_counter()
-        data: list = None
         texts = self.text_preprocessor.segment(text, text_lang, text_split_method)
         if not (return_fragment or streaming_mode):
             data = self.text_preprocessor.features_of(texts, text_lang, self.configs.version)
@@ -658,10 +628,9 @@ class TTS:
                 yield SynthesizedAudio(16000, np.zeros(16000, dtype=np.int16))
                 return
 
-            batch_index_list: list = None
             data, batch_index_list = self.to_batch(
                 data,
-                prompt_data=self.prompt_cache if not no_prompt_text else None,
+                prompt=reference.prompt,
                 batch_size=batch_size,
                 threshold=batch_threshold,
                 split_bucket=split_bucket,
@@ -677,7 +646,7 @@ class TTS:
                     return None
                 batch, _ = self.to_batch(
                     batch_data,
-                    prompt_data=self.prompt_cache if not no_prompt_text else None,
+                    prompt=reference.prompt,
                     batch_size=batch_size,
                     threshold=batch_threshold,
                     split_bucket=False,
@@ -695,6 +664,8 @@ class TTS:
             words = []
             is_first_package = True
             output_sr = self.configs.sampling_rate if not self.configs.use_vocoder else self.vocoder_configs["sr"]
+            refer_audio_spec = [reference.timbre.spectrogram.to(dtype=self.precision, device=self.configs.device)]
+            sv_emb = [self.sv_model.compute_embedding3(reference.timbre.speaker_audio)] if self.is_v2pro else None
             for item in data:
                 t3 = time.perf_counter()
                 if return_fragment or streaming_mode:
@@ -703,7 +674,6 @@ class TTS:
                         continue
 
                 batch_phones: List[torch.LongTensor] = item["phones"]
-                batch_phones_len: torch.LongTensor = item["phones_len"]
                 all_phoneme_ids: torch.LongTensor = item["all_phones"]
                 all_phoneme_lens: torch.LongTensor = item["all_phones_len"]
                 all_bert_features: torch.LongTensor = item["all_bert_features"]
@@ -711,21 +681,10 @@ class TTS:
                 max_len = item["max_len"]
 
                 logger.debug("프론트엔드 처리 후 텍스트(문장별): {}", norm_text)
-                if no_prompt_text:
-                    prompt = None
-                else:
-                    prompt = (
-                        self.prompt_cache["prompt_semantic"].expand(len(all_phoneme_ids), -1).to(self.configs.device)
-                    )
-
-                refer_audio_spec = []
-
-                sv_emb = [] if self.is_v2pro else None
-                for spec, audio_tensor in self.prompt_cache["refer_spec"]:
-                    spec = spec.to(dtype=self.precision, device=self.configs.device)
-                    refer_audio_spec.append(spec)
-                    if self.is_v2pro:
-                        sv_emb.append(self.sv_model.compute_embedding3(audio_tensor))
+                prompt = (
+                    reference.style.semantic.expand(len(all_phoneme_ids), -1).to(self.configs.device)
+                    if reference.prompt is not None else None
+                )
 
                 if not streaming_mode:
                     logger.info("의미 기반 토큰 예측")
@@ -797,7 +756,7 @@ class TTS:
                             logger.info("병렬 오디오 생성 중")
                             audio_fragments = vocoder_v3v4.vocoder_synthesis_batched(
                                 self.vits_model, self.vocoder, self.vocoder_configs,
-                                self.prompt_cache, self.precision, self.configs,
+                                reference, self.precision, self.configs,
                                 idx_list, pred_semantic_list, batch_phones,
                                 speed=speed_factor, sample_steps=sample_steps,
                                 resample_fn=resample, sola_fn=self.sola_algorithm,
@@ -811,7 +770,7 @@ class TTS:
                                 )
                                 audio_fragment = vocoder_v3v4.vocoder_synthesis(
                                     self.vits_model, self.vocoder, self.vocoder_configs,
-                                    self.prompt_cache, self.precision, self.configs,
+                                    reference, self.precision, self.configs,
                                     _pred_semantic, phones, refer_audio_spec,
                                     speed=speed_factor, sample_steps=sample_steps,
                                     resample_fn=resample,

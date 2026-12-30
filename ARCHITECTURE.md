@@ -132,6 +132,16 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 - `src/server/context.py` 가 두 선택을 비교해 바뀐 쪽의 가중치만 다시 올림
 - 두 voice 의 `version` 이 같아야 하고, 참조 음성의 전사와 음색을 한 묶음으로 쓰는 `v3` · `v4` 는 지원하지 않음
 
+## 참조 음성
+
+`GPT_SoVITS/TTS_infer_pack/reference.py` 의 type 으로 나눠 보관하고, 아래 값이 바뀌면 다시 읽음.
+
+| type | 담는 것 | 다시 읽는 기준 |
+|---|---|---|
+| `StyleReference` | 말투 참조 음성의 semantic token | file 의 경로 · 수정 시각 · 크기, SoVITS 의 codec |
+| `TimbreReference` | 음색 참조 음성의 spectrogram · 화자 음성 | file 의 경로 · 수정 시각 · 크기, spectrogram 설정 |
+| `PromptText` | 참조 문장의 음소 · BERT 특징 | 문장, 언어, model version, BERT |
+
 ## 단어 시각
 
 `word_timestamps` 요청에서만 계산함. 합성 결과는 바뀌지 않음.

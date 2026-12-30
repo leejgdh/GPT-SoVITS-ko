@@ -15,6 +15,7 @@ from src.config.voice import VoiceProfile, load_voice_profile, scan_voices
 from src.exceptions import SynthesisError, SynthesisSuspendedError, VoiceLoadError, VoiceNotFoundError
 from src.server.blocking import run_blocking
 from src.voices.workspace import remove_voice
+from tools.utils.file_stamp import FileStamp
 
 if TYPE_CHECKING:
     from GPT_SoVITS.TTS_infer_pack.TTS import SynthesizedAudio
@@ -29,19 +30,6 @@ class VoiceSelection:
     style_voice: str
 
 
-@dataclass(frozen=True)
-class _WeightStamp:
-    path: str
-    modified_at: float
-
-    @classmethod
-    def of(cls, path: str) -> _WeightStamp:
-        try:
-            return cls(path, os.path.getmtime(path) if path else 0.0)
-        except OSError:
-            return cls(path, 0.0)
-
-
 class ServiceContext:
     def __init__(self, config: Config) -> None:
         self.config = config
@@ -49,8 +37,8 @@ class ServiceContext:
         self._tts_config = None
         self._voices: dict[str, VoiceProfile] = {}
         self._selection: VoiceSelection | None = None
-        self._loaded_gpt: _WeightStamp | None = None
-        self._loaded_sovits: _WeightStamp | None = None
+        self._loaded_gpt: FileStamp | None = None
+        self._loaded_sovits: FileStamp | None = None
         self._synthesis_suspended = False
         self._lock = asyncio.Lock()
         self._last_used = time.monotonic()
@@ -138,8 +126,8 @@ class ServiceContext:
     def _is_loaded(self, voice: VoiceProfile, style: VoiceProfile) -> bool:
         return (
             self._tts_pipeline is not None
-            and _WeightStamp.of(style.gpt_weights) == self._loaded_gpt
-            and _WeightStamp.of(voice.sovits_weights) == self._loaded_sovits
+            and FileStamp.of(style.gpt_weights) == self._loaded_gpt
+            and FileStamp.of(voice.sovits_weights) == self._loaded_sovits
         )
 
     async def reload_voices(self) -> int:
@@ -252,7 +240,7 @@ class ServiceContext:
         logger.info("voice 전환: {} → {} (version={})", self._selection, selection, voice.version)
         self._forget_selection()
         try:
-            self._load_weights(_WeightStamp.of(style.gpt_weights), _WeightStamp.of(voice.sovits_weights))
+            self._load_weights(FileStamp.of(style.gpt_weights), FileStamp.of(voice.sovits_weights))
         except Exception as exc:
             raise VoiceLoadError(f"{selection} 의 가중치를 올리지 못했습니다") from exc
         finally:
@@ -269,7 +257,7 @@ class ServiceContext:
             raise VoiceNotFoundError(f"voice '{name}' 이(가) 등록되어 있지 않습니다")
         return profile
 
-    def _load_weights(self, gpt: _WeightStamp, sovits: _WeightStamp) -> None:
+    def _load_weights(self, gpt: FileStamp, sovits: FileStamp) -> None:
         if self._tts_pipeline is None:
             self._load_pipeline(gpt.path, sovits.path)
             self._loaded_gpt, self._loaded_sovits = gpt, sovits
