@@ -131,7 +131,7 @@ async def upload_stage_files(
 ) -> FilesUploaded:
     """학습 단계 폴더에 파일을 올린다. 단계마다 받는 확장자가 다르다 (``GET /voices/{name}/dataset`` 의 ``accepts``).
 
-    ``asr`` 단계는 음성 인식 목록(``파일|구분|언어|문장[|상태]``)을 받아 잘라낸 음성의 경로로 맞춰 저장한다.
+    ``asr`` 단계는 음성 인식 목록(``파일|구분|언어|문장[|상태]``)을 받아 학습용 음성의 경로로 맞춰 저장한다.
     """
     voice_dir = voice_dir_of(request, name)
     spec = stage_of(stage)
@@ -163,7 +163,7 @@ async def upload_stage_files(
 async def delete_stage_files(
     request: Request, name: str, stage: str, body: StageFilesDelete, version: str | None = None,
 ) -> DeleteResult:
-    """학습 단계 폴더의 파일들을 지운다. 잘라낸 음성이면 음성 인식 목록에서 그 파일의 줄도 지운다.
+    """학습 단계 폴더의 파일들을 지운다. 학습용 음성이면 음성 인식 목록에서 그 파일의 줄도 지운다.
 
     없거나 합성이 쓰고 있는 파일은 지우지 않고 ``failed`` 에 담는다.
     """
