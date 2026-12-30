@@ -23,7 +23,7 @@ from src.server.context import ServiceContext
 from src.server.idle_unloader import IdleUnloader
 from src.server.paths import PROJECT_ROOT
 from src.server.routers import all_routers
-from src.server.routers.tts import openai_error
+from src.server.speech.errors import openai_error
 from src.voices.access import VoiceAccess
 
 

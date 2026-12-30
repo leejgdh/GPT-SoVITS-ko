@@ -257,7 +257,9 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 
 오류는 `{"error": {"message", "type", "param", "code"}}` 형식이다.
 
-`speech.audio.words` 이벤트는 같은 조각의 `speech.audio.delta` 바로 앞에 옴. 시각은 전체 음성의 처음부터 센 초이고, `word` 는 앞뒤 문장부호를 뺀 글임. 일본어는 띄어쓰기가 없어 구절 단위로 나옴.
+`speech.audio.delta` 의 음성을 받은 순서대로 이어 붙이면 `response_format` 형식의 음성 하나가 됨. `wav` 의 header 는 첫 조각에만 있음.
+
+`speech.audio.words` 이벤트는 같은 조각의 `speech.audio.delta` 바로 앞에 옴. `mp3` · `aac` 는 마지막에 `speech.audio.words` 없는 `speech.audio.delta` 가 하나 더 올 수 있음. 시각은 전체 음성의 처음부터 센 초이고, `word` 는 앞뒤 문장부호를 뺀 글임. 일본어는 띄어쓰기가 없어 구절 단위로 나옴.
 
 ```json
 {"type": "speech.audio.words", "sample_rate": 32000, "words": [{"word": "안녕하세요", "start": 0.065, "end": 0.83}]}

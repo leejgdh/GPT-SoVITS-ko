@@ -21,6 +21,7 @@
 | `src/dataset/` | 학습 단계별 file 위치와 받는 형식, 학습 자료 읽기 |
 | `src/jobs/` | API 로 요청한 학습 작업의 종류 · 대기열 · 기록 |
 | `src/server/` | API router, 합성 model 의 load · 해제, 접근 제어 |
+| `src/server/speech/` | 합성 응답의 encoding · 스트리밍 event · 오류 형식 |
 | `src/atomic_file.py` | 임시 file 에 쓴 뒤 원본과 교체 |
 | `src/voices/` | voice 작업 folder, 라벨 목록, voice 점유 관리, 합성에 쓰는 가중치 등록 · 정리 |
 | `scripts/` | 단계별 실행 script (`data_preparation` · `preprocessing` · `training` · `inference` · `export`) |
@@ -128,11 +129,23 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 | `GPT_SoVITS/TTS_infer_pack/TextPreprocessor.py` | 문장 조각을 언어별로 나눈 글과 글자별 음소 수를 남김 |
 | `GPT_SoVITS/TTS_infer_pack/word_timing.py` | 원문 단어를 음소 범위에 맞추고, SoVITS 의 음소 attention 을 시간 순서대로 따라가 단어별 시각을 정함 |
 | `GPT_SoVITS/TTS_infer_pack/TTS.py` | 조각별 시각을 전체 음성의 시각으로 옮겨 음성과 함께 돌려줌 |
-| `src/server/routers/tts.py` | `speech.audio.words` 이벤트로 보냄 |
+| `src/server/speech/stream.py` | `speech.audio.words` 이벤트로 보냄 |
 | `tools/tts-demo.html` | 파형과 단어 목록에 표시 |
 
 - 숫자처럼 읽는 글이 원문과 다른 단어는 앞뒤의 같은 단어를 기준으로 짝지음
 - 쉬는 자리의 단어 경계는 실제로 조용한 구간에 맞춤
+
+## 합성 응답
+
+| 위치 | 하는 일 |
+|---|---|
+| `src/server/routers/tts.py` | 요청 검증, voice 선택 |
+| `src/server/speech/encoding.py` | 형식별 encoder 등록(`AUDIO_FORMATS`) |
+| `src/server/speech/stream.py` | 합성 조각을 encoding 해 SSE event 로 보냄 |
+
+- 스트리밍 요청 하나는 encoder 하나로 처음부터 끝까지 encoding 함
+- WAV 스트리밍의 header 는 첫 조각에만 있고, 길이 값은 `0xFFFFFFFF` 임
+- MP3 · AAC 는 encoder 에 남은 끝부분을 마지막 `speech.audio.delta` 로 보냄
 
 ## 외부 연동
 

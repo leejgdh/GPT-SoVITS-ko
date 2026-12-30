@@ -859,6 +859,7 @@ name = "gpt-sovits"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "av" },
     { name = "einops" },
     { name = "fast-langdetect" },
     { name = "fastapi", extra = ["standard"] },
@@ -896,7 +897,6 @@ dependencies = [
 
 [package.optional-dependencies]
 training = [
-    { name = "av" },
     { name = "ctranslate2" },
     { name = "faster-whisper" },
     { name = "inworld-voice-isolation" },
@@ -914,7 +914,7 @@ voice-checker = [
 
 [package.metadata]
 requires-dist = [
-    { name = "av", marker = "extra == 'training'", specifier = ">=17,<18" },
+    { name = "av", specifier = ">=17,<18" },
     { name = "ctranslate2", marker = "extra == 'training'", specifier = ">=4.9" },
     { name = "einops" },
     { name = "fast-langdetect", specifier = ">=0.3.1" },
