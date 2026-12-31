@@ -334,7 +334,6 @@ versions:
     sovits_weights: weights/v2Pro-{등록 시각}/{agent_id}_e4_s152.pth
   v5turbo:
     gpt_weights: weights/v5turbo-{등록 시각}/{agent_id}-e6.ckpt
-    sovits_weights: weights/v5turbo-{등록 시각}/s2Gv5turbo.pth
 emotions:
   default:
     ref_audio: step1/03_vocal/normal_001.flac
@@ -345,6 +344,7 @@ emotions:
 ```
 
 - 같은 voice 를 다른 `--version` 으로 학습하면 `versions` 에 더해지고 `default_version` 은 바뀌지 않음
+- SoVITS 를 학습하지 않은 `v5turbo` 에는 `sovits_weights` 가 없음. 모든 voice 가 `GPT_SoVITS/pretrained_models/` 의 기본 가중치를 함께 씀
 - `default_version` 은 `PATCH /voices/{name}` 으로 바꿀것
 
 감정 추가는 API (`PUT /voices/{name}/emotions/{emotion}` · `POST /voices/{name}/emotions/{emotion}/upload`) 또는 yaml 직접 편집.

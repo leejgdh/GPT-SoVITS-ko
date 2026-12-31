@@ -8,6 +8,7 @@ from loguru import logger
 
 from src.atomic_file import atomic_write
 from tools.model_versions import MODEL_VERSIONS
+from tools.utils.download import pretrained_path
 
 _VOICE_YAML = "voice.yaml"
 
@@ -22,6 +23,10 @@ class EmotionRef:
 class WeightPair:
     gpt: str
     sovits: str
+
+
+def base_sovits_path(version: str) -> str:
+    return pretrained_path(MODEL_VERSIONS[version].sovits)
 
 
 @dataclass
@@ -49,8 +54,10 @@ class VoiceProfile:
 
     @property
     def referenced_files(self) -> set[str]:
-        weights = [path for pair in self.versions.values() for path in (pair.gpt, pair.sovits)]
-        return {os.path.abspath(path) for path in (*weights, *(e.ref_audio for e in self.emotions.values()))}
+        gpt = [pair.gpt for pair in self.versions.values()]
+        sovits = [pair.sovits for version, pair in self.versions.items() if pair.sovits != base_sovits_path(version)]
+        ref_audio = [emotion.ref_audio for emotion in self.emotions.values()]
+        return {os.path.abspath(path) for path in (*gpt, *sovits, *ref_audio)}
 
     def emotions_using(self, audio_path: str) -> list[str]:
         target = os.path.abspath(audio_path)
@@ -60,14 +67,23 @@ class VoiceProfile:
 def _load_versions(voice_dir: str, entries: dict[str, dict[str, str]]) -> dict[str, WeightPair]:
     versions: dict[str, WeightPair] = {}
     for version, paths in entries.items():
-        if version not in MODEL_VERSIONS or not paths.get("gpt_weights") or not paths.get("sovits_weights"):
+        model = MODEL_VERSIONS.get(version)
+        gpt, sovits = paths.get("gpt_weights"), paths.get("sovits_weights")
+        if model is None or not gpt or (model.finetune_sovits and not sovits):
             logger.warning("voice.yaml 의 version '{}' 을(를) 쓸 수 없습니다: {}", version, voice_dir)
             continue
         versions[version] = WeightPair(
-            gpt=os.path.join(voice_dir, paths["gpt_weights"]),
-            sovits=os.path.join(voice_dir, paths["sovits_weights"]),
+            gpt=os.path.join(voice_dir, gpt),
+            sovits=os.path.join(voice_dir, sovits) if sovits else base_sovits_path(version),
         )
     return versions
+
+
+def _version_entry(voice_dir: str, version: str, weights: WeightPair) -> dict[str, str]:
+    entry = {"gpt_weights": os.path.relpath(weights.gpt, voice_dir)}
+    if weights.sovits != base_sovits_path(version):
+        entry["sovits_weights"] = os.path.relpath(weights.sovits, voice_dir)
+    return entry
 
 
 def load_voice_profile(voice_dir: str) -> VoiceProfile | None:
@@ -139,11 +155,7 @@ def save_voice_profile(voice_dir: str, profile: VoiceProfile) -> None:
         "ref_lang": profile.ref_lang,
         "default_version": profile.default_version,
         "versions": {
-            version: {
-                "gpt_weights": os.path.relpath(pair.gpt, voice_dir),
-                "sovits_weights": os.path.relpath(pair.sovits, voice_dir),
-            }
-            for version, pair in profile.versions.items()
+            version: _version_entry(voice_dir, version, weights) for version, weights in profile.versions.items()
         },
         "emotions": {
             name: {"ref_audio": os.path.relpath(emotion.ref_audio, voice_dir), "ref_text": emotion.ref_text}

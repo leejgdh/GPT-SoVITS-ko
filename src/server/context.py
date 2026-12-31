@@ -11,11 +11,13 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from _setup_paths import setup_gpt_sovits_paths
-from src.config.voice import VoiceProfile, WeightPair, load_voice_profile, scan_voices
+from src.config.voice import VoiceProfile, WeightPair, base_sovits_path, load_voice_profile, scan_voices
 from src.exceptions import SynthesisError, SynthesisSuspendedError, VoiceLoadError, VoiceNotFoundError
 from src.server.blocking import run_blocking
 from src.voices.workspace import remove_voice
-from tools.utils.file_stamp import FileStamp
+from tools.model_versions import MODEL_VERSIONS
+from tools.utils.download import ensure_pretrained
+from tools.utils.file_stamp import FileStamp, content_digest
 
 if TYPE_CHECKING:
     from GPT_SoVITS.TTS_infer_pack.TTS import SynthesizedAudio
@@ -42,8 +44,8 @@ class ServiceContext:
         self._tts_config = None
         self._voices: dict[str, VoiceProfile] = {}
         self._selection: VoiceSelection | None = None
-        self._loaded_gpt: FileStamp | None = None
-        self._loaded_sovits: FileStamp | None = None
+        self._loaded_gpt: str | None = None
+        self._loaded_sovits: str | None = None
         self._synthesis_suspended = False
         self._lock = asyncio.Lock()
         self._last_used = time.monotonic()
@@ -127,8 +129,8 @@ class ServiceContext:
     def _is_loaded(self, voice: WeightPair, style: WeightPair) -> bool:
         return (
             self._tts_pipeline is not None
-            and FileStamp.of(style.gpt) == self._loaded_gpt
-            and FileStamp.of(voice.sovits) == self._loaded_sovits
+            and content_digest(FileStamp.of(style.gpt)) == self._loaded_gpt
+            and content_digest(FileStamp.of(voice.sovits)) == self._loaded_sovits
         )
 
     async def reload_voices(self) -> int:
@@ -242,7 +244,9 @@ class ServiceContext:
         logger.info("voice 전환: {} → {}", self._selection, selection)
         self._forget_selection()
         try:
-            self._load_weights(FileStamp.of(style.gpt), FileStamp.of(voice.sovits))
+            if voice.sovits == base_sovits_path(selection.version):
+                ensure_pretrained(MODEL_VERSIONS[selection.version].sovits)
+            self._load_weights(style.gpt, voice.sovits)
         except Exception as exc:
             raise VoiceLoadError(f"{selection} 의 가중치를 올리지 못했습니다") from exc
         finally:
@@ -261,19 +265,20 @@ class ServiceContext:
             raise VoiceNotFoundError(f"voice '{name}' 에 {version} 가중치가 등록되어 있지 않습니다")
         return profile.versions[version]
 
-    def _load_weights(self, gpt: FileStamp, sovits: FileStamp) -> None:
+    def _load_weights(self, gpt: str, sovits: str) -> None:
+        gpt_digest, sovits_digest = content_digest(FileStamp.of(gpt)), content_digest(FileStamp.of(sovits))
         if self._tts_pipeline is None:
-            self._load_pipeline(gpt.path, sovits.path)
-            self._loaded_gpt, self._loaded_sovits = gpt, sovits
+            self._load_pipeline(gpt, sovits)
+            self._loaded_gpt, self._loaded_sovits = gpt_digest, sovits_digest
             return
-        if gpt != self._loaded_gpt:
+        if gpt_digest != self._loaded_gpt:
             self._loaded_gpt = None
-            self._tts_pipeline.init_t2s_weights(gpt.path)
-            self._loaded_gpt = gpt
-        if sovits != self._loaded_sovits:
+            self._tts_pipeline.init_t2s_weights(gpt)
+            self._loaded_gpt = gpt_digest
+        if sovits_digest != self._loaded_sovits:
             self._loaded_sovits = None
-            self._tts_pipeline.init_vits_weights(sovits.path)
-            self._loaded_sovits = sovits
+            self._tts_pipeline.init_vits_weights(sovits)
+            self._loaded_sovits = sovits_digest
 
     def synthesize(self, selection: VoiceSelection, req: dict) -> Iterator[SynthesizedAudio]:
         self.switch_voice(selection)

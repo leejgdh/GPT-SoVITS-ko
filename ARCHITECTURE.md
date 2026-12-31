@@ -84,7 +84,7 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 - flow matching 버전은 mel 을 만든 뒤 vocoder 로 음성을 만듦. `v3` 는 BigVGAN, 나머지는 48kHz HiFi-GAN 임
 - `v5dev` · `v5turbo` 는 직전 조각의 끝부분을 다음 조각의 참조에 이어 붙이고, 여러 조각을 한 번에 묶어 합성하지 않음
 - LoRA 가중치는 `GPT_SoVITS/module/lora.py` 로 기본 가중치에 합쳐서 load 함
-- `v5dev` · `v5turbo` 의 SoVITS 는 LoRA 로 학습함. `v5turbo` 는 `--sovits-epochs` 를 지정할 때만 SoVITS 를 학습하고, 지정하지 않으면 기본 가중치를 등록함
+- `v5dev` · `v5turbo` 의 SoVITS 는 LoRA 로 학습함. `v5turbo` 는 `--sovits-epochs` 를 지정할 때만 SoVITS 를 학습함. 지정하지 않으면 `GPT_SoVITS/pretrained_models/` 의 기본 가중치를 복사하지 않고 함께 씀
 
 voice 하나가 여러 버전의 가중치를 가짐. `voice.yaml` 의 `versions` 에 버전별로 두고, 요청에 버전이 없을 때 쓰는 버전은 `default_version` 임.
 
@@ -148,7 +148,7 @@ voice 하나가 여러 버전의 가중치를 가짐. `voice.yaml` 의 `versions
 | `style_voice` | GPT 가중치, BERT, `emotion` 에 맞는 참조 음성 · 전사 | 길이, 쉬는 자리, 억양 |
 | `voice` | SoVITS 가중치, 같은 이름의 감정 또는 `default` 참조 음성 | 음색, 음량, 음높이 |
 
-- `src/server/context.py` 가 두 선택을 비교해 바뀐 쪽의 가중치만 다시 올림
+- `src/server/context.py` 가 가중치 file 의 내용(sha256)을 비교해 달라진 쪽만 다시 올림. voice 가 달라도 내용이 같으면 올라가 있는 모델을 그대로 씀
 - 두 voice 에 그 버전의 가중치가 모두 있어야 하고, 참조 음성의 전사와 음색을 한 묶음으로 쓰는 flow matching 버전은 지원하지 않음
 
 ## 참조 음성

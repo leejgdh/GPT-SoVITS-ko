@@ -8,7 +8,13 @@ from datetime import datetime, timezone
 from loguru import logger
 
 from src.config.config import find_latest_weight
-from src.config.voice import VoiceProfile, WeightPair, load_voice_profile, save_voice_profile
+from src.config.voice import (
+    VoiceProfile,
+    WeightPair,
+    base_sovits_path,
+    load_voice_profile,
+    save_voice_profile,
+)
 from tools.model_versions import MODEL_VERSIONS
 from tools.utils.download import ensure_pretrained
 
@@ -34,6 +40,10 @@ def find_trained_weights(voice_dir: str, version: str) -> WeightPair | None:
     return WeightPair(gpt=gpt, sovits=sovits)
 
 
+def _copy_into(directory: str, path: str) -> str:
+    return shutil.copyfile(path, os.path.join(directory, os.path.basename(path)))
+
+
 def activate_weights(voice_dir: str, profile: VoiceProfile, version: str) -> None:
     trained = profile.versions[version]
     released_at = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
@@ -41,8 +51,8 @@ def activate_weights(voice_dir: str, profile: VoiceProfile, version: str) -> Non
     os.makedirs(release_dir)
     try:
         active = WeightPair(
-            gpt=shutil.copyfile(trained.gpt, os.path.join(release_dir, os.path.basename(trained.gpt))),
-            sovits=shutil.copyfile(trained.sovits, os.path.join(release_dir, os.path.basename(trained.sovits))),
+            gpt=_copy_into(release_dir, trained.gpt),
+            sovits=trained.sovits if trained.sovits == base_sovits_path(version) else _copy_into(release_dir, trained.sovits),
         )
         save_voice_profile(voice_dir, replace(profile, versions={**profile.versions, version: active}))
     except OSError:
