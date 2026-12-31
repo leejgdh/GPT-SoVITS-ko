@@ -31,6 +31,7 @@ COPY tools/audio/        tools/audio/
 COPY tools/AP_BWE_main/  tools/AP_BWE_main/
 COPY tools/label-review.html tools/label-review.html
 COPY tools/tts-demo.html tools/tts-demo.html
+COPY tools/model_versions.py tools/model_versions.py
 COPY tools/utils/        tools/utils/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --python /usr/bin/python3.12
