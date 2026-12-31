@@ -8,6 +8,7 @@ dependencies = [
     "uvicorn[standard]",
     "loguru",
     "pyyaml",
+    "httpx>=0.29",
     "pydantic>=2.14",
     "python-dotenv",
     "prometheus-client>=0.20",
@@ -44,10 +45,7 @@ dependencies = [
 
 [project.optional-dependencies]
 training = [
-    "faster-whisper",
     "inworld-voice-isolation==1.5.0",
-    "ctranslate2>=4.9",
-    "modelscope>=1.40",
     "torchcodec>=1.0",
     "pandas>=3.0",
     "tensorboard",

@@ -4,7 +4,7 @@ import glob
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 import yaml
@@ -86,6 +86,14 @@ class VoiceCheckerConfig(BaseModel):
     inference: VCInferenceConfig
 
 
+class SpeechRecognitionConfig(BaseModel):
+    url: str
+    language: Literal["ko", "en", "ja"]
+    timeout_sec: float = Field(gt=0.0)
+    min_duration_sec: float = Field(gt=0.0)
+    min_rms: float = Field(ge=0.0)
+
+
 class Config(BaseModel):
     service: ServiceConfig
     tts: dict = Field(default_factory=dict)
@@ -94,6 +102,7 @@ class Config(BaseModel):
     default_voice: str | None
     model_idle_unload_seconds: int = Field(ge=0)
     log_level: str
+    speech_recognition: SpeechRecognitionConfig
     voice_checker: VoiceCheckerConfig | None = None
 
 

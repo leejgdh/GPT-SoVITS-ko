@@ -23,7 +23,7 @@
 | `src/server/` | API router, 합성 model 의 load · 해제, 접근 제어 |
 | `src/server/speech/` | 합성 응답의 encoding · 스트리밍 event · 오류 형식 |
 | `src/atomic_file.py` | 임시 file 에 쓴 뒤 원본과 교체 |
-| `src/voices/` | voice 작업 folder, 라벨 목록, 음질 라벨, voice 점유 관리, 합성에 쓰는 가중치 등록 · 정리 |
+| `src/voices/` | voice 작업 folder, 학습용 음성의 인식(`speech_recognizer.py` · `auto_label.py`), 라벨 목록, 음질 라벨, voice 점유 관리, 합성에 쓰는 가중치 등록 · 정리 |
 | `tools/model_versions.py` | 지원하는 model version 의 표 |
 | `scripts/` | 단계별 실행 script (`data_preparation` · `preprocessing` · `training` · `inference` · `export`) |
 | `tools/audio/` | 목소리 분리 engine(`voice_isolator.py`), 음성 읽기 · 자르기 |
@@ -45,6 +45,7 @@ flowchart LR
   server --> engine[GPT_SoVITS]
   jobs -- subprocess --> main
   voices --> config[src/config]
+  voices --> dataset
   scripts --> training[tools/training]
   scripts --> engine
 ```
@@ -192,6 +193,7 @@ voice 하나가 여러 버전의 가중치를 가짐. `voice.yaml` 의 `versions
 
 | 대상 | 용도 |
 |---|---|
-| HuggingFace | 사전 학습 model · Voice Isolator · Whisper 내려받기 |
+| HuggingFace | 사전 학습 model · Voice Isolator 내려받기 |
+| 음성 인식 server (whisper.cpp) | step1 에서 학습용 음성을 글로 옮김 (`POST /inference`) |
 | agent-core | 합성 API 호출, 관리 화면에서 voice · 학습 작업 관리 |
 | wake-word | 학습용 음성 합성 |

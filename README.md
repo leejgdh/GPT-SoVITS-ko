@@ -9,7 +9,7 @@
 ## 핵심 기능
 
 - **단일 명령 E2E 파이프라인**: raw audio → 전처리 → 학습 → voice.yaml 생성까지 한 번에
-- **자동 모델 다운로드**: pretrained weight / Whisper / Voice Isolator 등 첫 호출 시 자동 수급 — 사전 준비 불필요
+- **자동 모델 다운로드**: pretrained weight / Voice Isolator 등 첫 호출 시 자동 수급 — 사전 준비 불필요
 - **학습 / 추론 이미지 분리**: Docker `--target infer` (가벼움) vs `--target train` (학습 의존성 포함)
 - **REST API + 검수 UI**: FastAPI 기반 합성 + 학습 중간 산출물 (ASR 라벨) 검수
 - **학습 산출물 자동 정리**: `cleanup-voice` 명령으로 voice.yaml 의 weight/ref_audio 만 남기고 회수
@@ -27,16 +27,16 @@ GPT-SoVITS-ko/
 │   ├── cli/                # serve / pipeline / cleanup 등 명령 dispatcher
 │   └── config/             # config / voice profile dataclass
 ├── scripts/
-│   ├── data_preparation/   # isolate, slice, asr
+│   ├── data_preparation/   # isolate, slice
 │   ├── preprocessing/      # text, hubert, sv, semantic, bert
 │   ├── training/           # s1 (GPT) / s2 (SoVITS)
 │   └── inference/          # inference_cli (step4)
 ├── GPT_SoVITS/             # 원본 모델 코드 (RVC-Boss 베이스)
 │   └── pretrained_models/  # 베이스 weight (자동 다운로드, gitignored)
-├── tools/                  # asr, voice-checker, super_res, voice_isolator, ...
+├── tools/                  # voice-checker, super_res, voice_isolator, ...
 └── data/
     ├── voice/{name}/       # 화자별 학습/추론 산출물 (bind mount 대상)
-    └── models/             # 다운로드된 ASR 모델 등
+    └── models/             # 다운로드된 Voice Isolator 모델
 ```
 
 ---
@@ -49,6 +49,7 @@ GPT-SoVITS-ko/
 | CUDA | 12.6+ (호스트 NVIDIA driver) |
 | GPU VRAM | 추론 6GB+ / 학습 12GB+ 권장 |
 | 패키지 관리 | [uv](https://docs.astral.sh/uv/) |
+| 음성 인식 | `POST /inference` 를 받는 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) server (step1 에서만 씀) |
 
 ---
 
@@ -84,6 +85,7 @@ cp .env.example .env
 | `TTS_DEFAULT_VOICE` | 시작할 때 미리 올릴 voice. 비우면 올리지 않음 | |
 | `TTS_MODEL_IDLE_UNLOAD_SECONDS` | 마지막 합성 뒤 이 시간(초)이 지나면 모델을 VRAM 에서 내림. `0` 이면 내리지 않음 | `600` |
 | `TTS_VOICE_CHECKER_MODEL` | 음성 품질 분류 모델 | `data/voice-checker/models/best_model.pth` |
+| `WHISPER_URL` | 음성 인식 server 의 주소. 비우면 step1 의 음성 인식을 쓸 수 없음 | `http://localhost:9000` |
 | `LOG_LEVEL` | log 단계 | `INFO` |
 
 ### 3. 화자 음성 준비
@@ -106,12 +108,11 @@ uv run python main.py pipeline \
 
 학습이 끝난 뒤에도 검수 UI server 가 떠 있으므로 `Ctrl+C` 로 종료할것. 끝나면 바로 종료하려면 `--no-server` 를 붙일것.
 
-**첫 실행 시 자동 다운로드** (총 5~7 GB, 네트워크 따라 10~30분):
+**첫 실행 시 자동 다운로드** (총 약 4 GB, 네트워크 따라 10~30분):
 
 | 항목 | 출처 | 단계 |
 |---|---|---|
 | Voice Isolator 1.5 | HuggingFace | step1-isolate |
-| faster-whisper-large-v3 | HuggingFace | step1-asr |
 | chinese-hubert-base | HuggingFace | step2-hubert |
 | sv (eres2netv2) | HuggingFace | step2-sv (v2Pro/v2ProPlus) |
 | s1v3.ckpt (GPT base) | HuggingFace | step3-train-gpt |
@@ -177,7 +178,7 @@ raw_audio/                          (사용자 입력)
 step1/01_isolated/
   ↓ slice     (무음 슬라이싱, 32kHz)
 step1/03_vocal/
-  ↓ asr       (Whisper)             [← /review UI 로 검수]
+  ↓ asr       (whisper.cpp server)  [← /review UI 로 검수]
 step1/04_asr/
   ↓ get-text + get-bert + get-hubert + get-sv + get-semantic
 step2/{version}/                    (전처리 피처)
@@ -375,6 +376,7 @@ emotions:
 |---|---|
 | `service.host` · `service.port` | server 주소 · port |
 | `tts.custom` | device · fp16 고정 (선택). 없으면 실행 환경에서 감지 |
+| `speech_recognition` | 음성 인식 server 주소 · 언어 · 제한 시간, 자동으로 제외할 음성의 길이 · 음량 기준 |
 | `voice_checker` | 음성 품질 분류 (선택). 쓰지 않으면 섹션 전체를 뺌 |
 
 `.env` 에 두지 않는 환경변수:
@@ -419,12 +421,12 @@ uv run hf download klue/roberta-large \
 
 ## 자주 막히는 곳
 
-- **`ModuleNotFoundError: faster_whisper / voice_isolation`**: `uv sync --extra training --extra voice-checker` 가 누락됐습니다.
+- **`ModuleNotFoundError: voice_isolation`**: `uv sync --extra training --extra voice-checker` 가 누락됐습니다.
 - **추론 컨테이너에서 학습 명령 거부됨**: 정상 동작. `gpt-sovits-ko:train` 이미지로 실행하세요.
-- **첫 step1 이 매우 느림**: 자동 다운로드 (Voice Isolator/Whisper) 중. 두 번째부터는 빠릅니다.
+- **첫 step1 이 매우 느림**: 자동 다운로드 (Voice Isolator) 중. 두 번째부터는 빠릅니다.
 - **slice 가 `LeftoverSlicesError` 로 멈춤**: `step1/03_vocal/` 에 같은 원본을 다르게 자른 이전 조각이 남아 있음. 이전 조각을 지우거나 옮긴 뒤 다시 실행하세요.
 - **`환경변수 TTS_PORT 가 없습니다`**: `.env` 가 없거나 key 가 빠짐. `.env.example` 과 비교할것. container 는 `--env-file .env` 가 빠졌는지 확인할것.
-- **container 의 음성 인식이 `Read-only file system` 으로 멈춤**: `data/models` 에 lock file 을 씀. 읽기 전용으로 mount 하지 말것.
+- **`음성 인식 server 에 요청하지 못했습니다`**: `WHISPER_URL` 의 server 가 떠 있는지 확인할것. container 안의 `localhost` 는 container 자신이므로 같은 network 의 container 이름으로 적을것.
 - **`voice.yaml 의 가중치를 versions 아래로 옮겨야 합성할 수 있습니다`**: `voice.yaml` 의 최상위에 `version` · `gpt_weights` · `sovits_weights` 가 있음. [Voice Profile](#voice-profile) 의 형식으로 옮기고 `default_version` 을 적은 뒤 `POST /voices/reload` 를 호출할것.
 - **`v3` 의 `super_sampling` 이 적용되지 않음**: `초해상도 모델 파라미터를 다운로드하지 않아` 경고가 나오고 24kHz 그대로 합성됨.
 - **uv workspace 환경에서 다른 member 가 깨짐**: 서브디렉토리에서 sync 시 prune 발생. 워크스페이스 통합 환경에서는 루트에서 `--package gpt-sovits` 명시.
@@ -435,4 +437,4 @@ uv run hf download klue/roberta-large \
 
 MIT License.
 
-[RVC-Boss/GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) (MIT, © 2024 RVC-Boss) 기반. 원본 코드는 `GPT_SoVITS/`, `tools/audio/`, `tools/asr/` 에. BigVGAN (`GPT_SoVITS/BigVGAN/`) 은 NVIDIA MIT + 하위 라이선스 (`incl_licenses/` 참조). AP-BWE (`tools/AP_BWE_main/`) 는 MIT.
+[RVC-Boss/GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) (MIT, © 2024 RVC-Boss) 기반. 원본 코드는 `GPT_SoVITS/`, `tools/audio/` 에. BigVGAN (`GPT_SoVITS/BigVGAN/`) 은 NVIDIA MIT + 하위 라이선스 (`incl_licenses/` 참조). AP-BWE (`tools/AP_BWE_main/`) 는 MIT.

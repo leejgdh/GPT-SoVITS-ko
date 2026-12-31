@@ -16,7 +16,8 @@ from loguru import logger
 from src.cli.logger import setup_logger
 from src.config.config import load_config
 from src.config.voice import EmotionRef, VoiceProfile, WeightPair, load_voice_profile
-from src.exceptions import CleanupError
+from src.exceptions import CleanupError, SpeechRecognitionError
+from src.voices.auto_label import label_vocals
 from src.voices.cleanup import execute_cleanup, human_size, plan_cleanup
 from src.voices.labels import APPROVED, PENDING, REJECTED, read_labels, write_labels
 from src.voices.weights import activate_weights, find_trained_weights, move_active_out_of_training
@@ -129,9 +130,12 @@ def run_slice(voice_dir: str) -> None:
           "--voice-dir", voice_dir], "slice")
 
 
-def run_asr(voice_dir: str) -> None:
-    _run([sys.executable, "scripts/data_preparation/asr_whisper.py",
-          "--voice-dir", voice_dir], "asr")
+def run_asr(voice_dir: str, config_path: str) -> None:
+    try:
+        label_vocals(voice_dir, load_config(Path(config_path)).speech_recognition)
+    except SpeechRecognitionError as e:
+        logger.error("{}", e)
+        sys.exit(1)
 
 
 def run_classify(voice_dir: str, config_path: str = "config.yaml") -> None:
@@ -236,7 +240,7 @@ def run_step1(voice_dir: str, config_path: str = "config.yaml") -> None:
     ensure_voice_yaml(voice_dir)
     run_isolate(voice_dir)
     run_slice(voice_dir)
-    run_asr(voice_dir)
+    run_asr(voice_dir, config_path)
     run_classify(voice_dir, config_path)
 
 
@@ -309,7 +313,7 @@ def cmd_slice(args: argparse.Namespace) -> None:
 
 def cmd_asr(args: argparse.Namespace) -> None:
     _log_step("asr", args)
-    run_asr(args.voice_dir)
+    run_asr(args.voice_dir, args.config)
 
 
 def cmd_classify(args: argparse.Namespace) -> None:

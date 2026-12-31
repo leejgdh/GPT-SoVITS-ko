@@ -53,6 +53,10 @@ class InvalidLabelListError(TTSServiceError):
     pass
 
 
+class SpeechRecognitionError(TTSServiceError):
+    pass
+
+
 class LeftoverSlicesError(TTSServiceError):
     pass
 
@@ -75,6 +79,7 @@ __all__ = [
     "StageFileExistsError",
     "InvalidFileNameError",
     "InvalidLabelListError",
+    "SpeechRecognitionError",
     "LeftoverSlicesError",
     "CleanupError",
 ]

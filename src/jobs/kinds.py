@@ -74,7 +74,7 @@ KINDS: dict[str, JobKind] = {
     "step4": _main("step4", InferParams, _REF_AUDIO),
     "isolate": _main("isolate", NoParams),
     "slice": _main("slice", NoParams, uses_gpu=False),
-    "asr": _main("asr", NoParams),
+    "asr": _main("asr", NoParams, uses_gpu=False),
     "classify": _main("classify", NoParams),
     "get-text": _main("get-text", VersionParams, uses_gpu=False),
     "get-bert": _main("get-bert", VersionParams),

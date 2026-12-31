@@ -18,8 +18,8 @@ PENDING = "pending"
 APPROVED = "approved"
 REJECTED = "rejected"
 LABEL_STATES = (PENDING, APPROVED, REJECTED)
+VOCAL_CATEGORY = "03_vocal"
 _VOCAL_LABEL_FILE = "step1/04_asr/03_vocal.list"
-_VOCAL_CATEGORY = "03_vocal"
 
 
 @dataclass(frozen=True)
@@ -97,6 +97,6 @@ def _parse_imported(number: int, line: str, voice_dir_ref: str) -> Label:
         raise InvalidLabelListError(f"{number}번째 줄의 상태가 올바르지 않습니다: {state}")
     audio_file = re.split(r"[\\/]", parts[0].strip())[-1]
     return Label(
-        path=f"{voice_dir_ref}/{VOCAL_AUDIO_DIR}/{audio_file}", category=_VOCAL_CATEGORY,
+        path=f"{voice_dir_ref}/{VOCAL_AUDIO_DIR}/{audio_file}", category=VOCAL_CATEGORY,
         lang=parts[2].strip(), text=parts[3].strip(), state=state,
     )
