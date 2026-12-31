@@ -185,7 +185,7 @@ step2/{version}/                    (전처리 피처)
 step3/{version}/                    (학습 weight)
   ↓ 검증 합성이 성공하면 weight 를 복사하고 voice.yaml 을 갱신
 weights/{version}-{등록 시각}/       (합성에 쓰는 weight)
-voice.yaml (available: true)
+voice.yaml
 ```
 
 전체 명령 목록: `uv run python main.py --help`
@@ -272,8 +272,9 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 | `response_format` | string | - | `mp3`(기본) / `wav` / `aac` / `pcm` |
 | `speed` | float | - | 0.25 ~ 4.0, 기본 1.0 |
 | `stream_format` | string | - | `audio`(기본, 완성된 본문 한 번) / `sse` (`speech.audio.delta` · `speech.audio.done` 이벤트) |
+| `version` | string | - | 확장. 합성에 쓸 모델 버전 (기본: voice 의 `default_version`). voice 에 등록되지 않은 버전이면 `400` |
 | `emotion` | string | - | 확장. 말투를 가져올 voice 의 감정 프리셋 (기본: `default`) |
-| `style_voice` | string | - | 확장. 말투를 가져올 Voice Profile 이름 (기본: `voice` 와 같음). `voice` 와 `version` 이 같아야 하고 `v3` · `v4` · `v5dev` · `v5turbo` 는 지원하지 않음 |
+| `style_voice` | string | - | 확장. 말투를 가져올 Voice Profile 이름 (기본: `voice` 와 같음). 합성하는 버전의 가중치가 두 voice 에 모두 있어야 하고 `v3` · `v4` · `v5dev` · `v5turbo` 는 지원하지 않음 |
 | `word_timestamps` | bool | - | 확장. 단어별 시작 · 끝 시각을 `speech.audio.words` 이벤트로 함께 받음 (기본: `false`). `stream_format` 이 `sse` 일 때만 쓸 수 있고 `v3` · `v4` · `v5dev` · `v5turbo` 는 지원하지 않음 |
 | `sample_steps` | int | - | 확장. `v3` · `v4` · `v5dev` · `v5turbo` 의 합성 step 수. 보내지 않으면 버전별 기본값 (`v5turbo` 4, 나머지 32) |
 | `text_lang` | string | - | 확장. `ko` / `ja` / `en` / `auto` (기본: `ko`) |
@@ -293,8 +294,9 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 
 | 엔드포인트 | 설명 |
 |-----------|------|
-| `GET /voices` | Voice 목록, 지금 올라가 있는 음색 voice · 말투 voice |
+| `GET /voices` | Voice 목록 (기본 버전 `version`, 등록된 버전과 버전별 지원 기능 `versions`), 지금 올라가 있는 음색 voice · 말투 voice · 버전 |
 | `GET /voices/{name}` | Voice 상세 |
+| `PATCH /voices/{name}` | 기본 버전 변경 (`default_version`) |
 | `GET /voices/{name}/emotions` · `DELETE /voices/{name}/emotions` | 감정 목록 · 삭제 |
 | `PUT /voices/{name}/emotions/{emotion}` | 라벨 음성을 감정으로 등록 (`label_index`) |
 | `POST /voices/{name}/emotions/{emotion}/upload` | 음성 파일을 올려 감정으로 등록 (`file` · `ref_text`) |
@@ -324,11 +326,15 @@ OpenAI `audio.speech.create` 와 같은 요청 · 응답 · 오류 형식이다.
 
 ```yaml
 name: {agent_id}
-version: v2Pro
 ref_lang: ko
-gpt_weights: weights/v2Pro-{등록 시각}/{agent_id}-e5.ckpt
-sovits_weights: weights/v2Pro-{등록 시각}/{agent_id}_e4_s152.pth
-available: true
+default_version: v5turbo
+versions:
+  v2Pro:
+    gpt_weights: weights/v2Pro-{등록 시각}/{agent_id}-e5.ckpt
+    sovits_weights: weights/v2Pro-{등록 시각}/{agent_id}_e4_s152.pth
+  v5turbo:
+    gpt_weights: weights/v5turbo-{등록 시각}/{agent_id}-e6.ckpt
+    sovits_weights: weights/v5turbo-{등록 시각}/s2Gv5turbo.pth
 emotions:
   default:
     ref_audio: step1/03_vocal/normal_001.flac
@@ -337,6 +343,9 @@ emotions:
     ref_audio: step1/03_vocal/cheerful_003.flac
     ref_text: "기쁜 톤의 참조 텍스트"
 ```
+
+- 같은 voice 를 다른 `--version` 으로 학습하면 `versions` 에 더해지고 `default_version` 은 바뀌지 않음
+- `default_version` 은 `PATCH /voices/{name}` 으로 바꿀것
 
 감정 추가는 API (`PUT /voices/{name}/emotions/{emotion}` · `POST /voices/{name}/emotions/{emotion}/upload`) 또는 yaml 직접 편집.
 
@@ -416,6 +425,7 @@ uv run hf download klue/roberta-large \
 - **slice 가 `LeftoverSlicesError` 로 멈춤**: `step1/03_vocal/` 에 같은 원본을 다르게 자른 이전 조각이 남아 있음. 이전 조각을 지우거나 옮긴 뒤 다시 실행하세요.
 - **`환경변수 TTS_PORT 가 없습니다`**: `.env` 가 없거나 key 가 빠짐. `.env.example` 과 비교할것. container 는 `--env-file .env` 가 빠졌는지 확인할것.
 - **container 의 음성 인식이 `Read-only file system` 으로 멈춤**: `data/models` 에 lock file 을 씀. 읽기 전용으로 mount 하지 말것.
+- **`voice.yaml 의 가중치를 versions 아래로 옮겨야 합성할 수 있습니다`**: `voice.yaml` 의 최상위에 `version` · `gpt_weights` · `sovits_weights` 가 있음. [Voice Profile](#voice-profile) 의 형식으로 옮기고 `default_version` 을 적은 뒤 `POST /voices/reload` 를 호출할것.
 - **`v3` 의 `super_sampling` 이 적용되지 않음**: `초해상도 모델 파라미터를 다운로드하지 않아` 경고가 나오고 24kHz 그대로 합성됨.
 - **uv workspace 환경에서 다른 member 가 깨짐**: 서브디렉토리에서 sync 시 prune 발생. 워크스페이스 통합 환경에서는 루트에서 `--package gpt-sovits` 명시.
 

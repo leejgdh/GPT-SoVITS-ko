@@ -246,12 +246,14 @@
     <div class="row">
       <label for="voice">Voice</label>
       <select id="voice"></select>
-      <label for="style-voice">Style Voice</label>
-      <select id="style-voice"></select>
+      <label for="version">Version</label>
+      <select id="version"></select>
       <button class="secondary" id="reload" type="button">↻</button>
     </div>
 
     <div class="row">
+      <label for="style-voice">Style Voice</label>
+      <select id="style-voice"></select>
       <label for="emotion">Emotion</label>
       <select id="emotion"></select>
     </div>
@@ -310,9 +312,7 @@
 const $ = (id) => document.getElementById(id);
 const origin = window.location.origin;
 
-const WORDLESS_VERSIONS = ['v3', 'v4'];
-
-const versions = {};
+let voices = [];
 let audioContext = null;
 let clip = null;
 let playback = null;
@@ -332,6 +332,30 @@ function addOption(select, value, text) {
   select.appendChild(opt);
 }
 
+function selectedVoice() {
+  return voices.find(v => v.name === $('voice').value);
+}
+
+function selectedVersion() {
+  return selectedVoice().versions.find(v => v.name === $('version').value);
+}
+
+function fillVersions() {
+  const voice = selectedVoice();
+  $('version').innerHTML = '';
+  for (const v of voice.versions) addOption($('version'), v.name, v.name);
+  $('version').value = voice.version;
+}
+
+function fillStyleVoices() {
+  const voice = selectedVoice();
+  const version = selectedVersion();
+  const styles = version.style_voice ? voices.filter(v => v.versions.some(o => o.name === version.name)) : [voice];
+  $('style-voice').innerHTML = '';
+  for (const v of styles) addOption($('style-voice'), v.name, v.name);
+  $('style-voice').value = voice.name;
+}
+
 async function loadVoices() {
   setStatus('voice 목록 로딩...', 'busy');
   try {
@@ -339,26 +363,18 @@ async function loadVoices() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const sel = $('voice');
-    const styleSel = $('style-voice');
     sel.innerHTML = '';
-    styleSel.innerHTML = '';
-    const available = (data.voices || []).filter(v => v.available);
-    if (available.length === 0) {
+    $('version').innerHTML = '';
+    $('style-voice').innerHTML = '';
+    voices = (data.voices || []).filter(v => v.available);
+    if (voices.length === 0) {
       addOption(sel, '', '(사용 가능한 voice 없음)');
       setStatus('학습 완료된 voice 가 없습니다.', 'error');
       return;
     }
-    for (const v of available) {
-      versions[v.name] = v.version;
-      const text = `${v.name} (${v.version}, ${v.ref_lang})`;
-      addOption(sel, v.name, text);
-      addOption(styleSel, v.name, text);
-    }
-    if (data.current_voice && available.some(v => v.name === data.current_voice)) {
-      sel.value = data.current_voice;
-    }
-    styleSel.value = available.some(v => v.name === data.current_style_voice) ? data.current_style_voice : sel.value;
-    await loadEmotions();
+    for (const v of voices) addOption(sel, v.name, `${v.name} (${v.ref_lang})`);
+    if (voices.some(v => v.name === data.current_voice)) sel.value = data.current_voice;
+    await followVoice();
     setStatus('', '');
   } catch (e) {
     setStatus(`voice 목록 로드 실패: ${e.message}`, 'error');
@@ -387,7 +403,12 @@ async function loadEmotions() {
 }
 
 async function followVoice() {
-  $('style-voice').value = $('voice').value;
+  fillVersions();
+  await followVersion();
+}
+
+async function followVersion() {
+  fillStyleVoices();
   await loadEmotions();
 }
 
@@ -466,7 +487,7 @@ function wavBlob(pcm, sampleRate) {
 }
 
 async function requestClip(body, version) {
-  if (WORDLESS_VERSIONS.includes(version)) {
+  if (!version.word_timestamps) {
     const res = await requestSpeech({ ...body, response_format: 'wav' });
     return { words: [], blob: await res.blob() };
   }
@@ -484,6 +505,7 @@ async function synthesize() {
   const body = {
     model: 'gpt-sovits',
     voice,
+    version: $('version').value,
     style_voice: $('style-voice').value,
     input: text,
     text_lang: $('lang').value,
@@ -498,10 +520,10 @@ async function synthesize() {
   const ctx = context();
 
   try {
-    const { words, blob } = await requestClip(body, versions[voice]);
+    const { words, blob } = await requestClip(body, selectedVersion());
     const buffer = await ctx.decodeAudioData(await blob.arrayBuffer());
     const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
-    showClip({ words, buffer }, blob, `tts_${voice}_${body.style_voice}_${Date.now()}.wav`);
+    showClip({ words, buffer }, blob, `tts_${voice}_${body.version}_${body.style_voice}_${Date.now()}.wav`);
     play(0);
     setStatus(`완료 (${elapsed}s)`, 'ok');
   } catch (e) {
@@ -654,6 +676,7 @@ document.addEventListener('DOMContentLoaded', () => {
   bindSlider('volume', 'volume-val');
 
   $('voice').addEventListener('change', followVoice);
+  $('version').addEventListener('change', followVersion);
   $('style-voice').addEventListener('change', loadEmotions);
   $('reload').addEventListener('click', loadVoices);
   $('synthesize').addEventListener('click', synthesize);

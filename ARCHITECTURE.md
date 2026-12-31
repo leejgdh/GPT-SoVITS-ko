@@ -86,6 +86,8 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 - LoRA 가중치는 `GPT_SoVITS/module/lora.py` 로 기본 가중치에 합쳐서 load 함
 - `v5dev` · `v5turbo` 의 SoVITS 는 LoRA 로 학습함. `v5turbo` 는 `--sovits-epochs` 를 지정할 때만 SoVITS 를 학습하고, 지정하지 않으면 기본 가중치를 등록함
 
+voice 하나가 여러 버전의 가중치를 가짐. `voice.yaml` 의 `versions` 에 버전별로 두고, 요청에 버전이 없을 때 쓰는 버전은 `default_version` 임.
+
 ## voice 점유
 
 `src/voices/access.py` 가 voice 마다 학습 job 과 자료 편집 중 하나만 허용함.
@@ -139,7 +141,7 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 
 ## 말투 · 음색 선택
 
-합성 요청의 `voice` 는 음색을, `style_voice` 는 말투를 정함. `style_voice` 가 없으면 `voice` 와 같음.
+합성 요청의 `voice` 는 음색을, `style_voice` 는 말투를, `version` 은 두 voice 에서 쓸 가중치의 버전을 정함. `style_voice` 가 없으면 `voice` 와 같고, `version` 이 없으면 `voice` 의 `default_version` 임.
 
 | 가져오는 곳 | 쓰는 것 | 정해지는 것 |
 |---|---|---|
@@ -147,7 +149,7 @@ voice 하나의 자료와 산출물은 모두 `data/voice/{name}/` 아래에 있
 | `voice` | SoVITS 가중치, 같은 이름의 감정 또는 `default` 참조 음성 | 음색, 음량, 음높이 |
 
 - `src/server/context.py` 가 두 선택을 비교해 바뀐 쪽의 가중치만 다시 올림
-- 두 voice 의 `version` 이 같아야 하고, 참조 음성의 전사와 음색을 한 묶음으로 쓰는 flow matching 버전은 지원하지 않음
+- 두 voice 에 그 버전의 가중치가 모두 있어야 하고, 참조 음성의 전사와 음색을 한 묶음으로 쓰는 flow matching 버전은 지원하지 않음
 
 ## 참조 음성
 

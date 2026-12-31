@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from _setup_paths import setup_gpt_sovits_paths
-from src.config.voice import VoiceProfile, load_voice_profile, scan_voices
+from src.config.voice import VoiceProfile, WeightPair, load_voice_profile, scan_voices
 from src.exceptions import SynthesisError, SynthesisSuspendedError, VoiceLoadError, VoiceNotFoundError
 from src.server.blocking import run_blocking
 from src.voices.workspace import remove_voice
@@ -28,6 +28,11 @@ setup_gpt_sovits_paths()
 class VoiceSelection:
     voice: str
     style_voice: str
+    version: str
+
+
+def _weights_in(voices: dict[str, VoiceProfile], name: str, version: str) -> WeightPair | None:
+    return voices[name].versions.get(version) if name in voices else None
 
 
 class ServiceContext:
@@ -53,9 +58,9 @@ class ServiceContext:
         if config.default_voice and ctx._tts_config is not None:
             profile = ctx._voices.get(config.default_voice)
             if profile and profile.available:
-                ctx.switch_voice(VoiceSelection(config.default_voice, config.default_voice))
+                ctx.switch_voice(VoiceSelection(config.default_voice, config.default_voice, profile.default_version))
             elif profile and not profile.available:
-                logger.info("기본 voice '{}' 학습 미완료 (available: false)", config.default_voice)
+                logger.info("기본 voice '{}' 학습 미완료", config.default_voice)
             else:
                 logger.warning("기본 voice '{}' 를 찾을 수 없습니다", config.default_voice)
 
@@ -119,11 +124,11 @@ class ServiceContext:
             active_voice.labels(voice=self._selection.voice).set(0)
         self._selection = None
 
-    def _is_loaded(self, voice: VoiceProfile, style: VoiceProfile) -> bool:
+    def _is_loaded(self, voice: WeightPair, style: WeightPair) -> bool:
         return (
             self._tts_pipeline is not None
-            and FileStamp.of(style.gpt_weights) == self._loaded_gpt
-            and FileStamp.of(voice.sovits_weights) == self._loaded_sovits
+            and FileStamp.of(style.gpt) == self._loaded_gpt
+            and FileStamp.of(voice.sovits) == self._loaded_sovits
         )
 
     async def reload_voices(self) -> int:
@@ -139,7 +144,8 @@ class ServiceContext:
         fresh = scan_voices(self.config.voices_dir)
         current = self._selection
         if current is not None:
-            voice, style = fresh.get(current.voice), fresh.get(current.style_voice)
+            voice = _weights_in(fresh, current.voice, current.version)
+            style = _weights_in(fresh, current.style_voice, current.version)
             if voice is None or style is None or not self._is_loaded(voice, style):
                 self._forget_selection()
         self._voices = fresh
@@ -227,16 +233,16 @@ class ServiceContext:
             raise SynthesisSuspendedError("학습 작업이 GPU 를 쓰고 있어 합성할 수 없습니다")
         self._last_used = time.monotonic()
 
-        voice = self._require_profile(selection.voice)
-        style = self._require_profile(selection.style_voice)
+        voice = self._require_weights(selection.voice, selection.version)
+        style = self._require_weights(selection.style_voice, selection.version)
         if selection == self._selection and self._is_loaded(voice, style):
             logger.debug("이미 로드되어 있습니다: {}", selection)
             return
 
-        logger.info("voice 전환: {} → {} (version={})", self._selection, selection, voice.version)
+        logger.info("voice 전환: {} → {}", self._selection, selection)
         self._forget_selection()
         try:
-            self._load_weights(FileStamp.of(style.gpt_weights), FileStamp.of(voice.sovits_weights))
+            self._load_weights(FileStamp.of(style.gpt), FileStamp.of(voice.sovits))
         except Exception as exc:
             raise VoiceLoadError(f"{selection} 의 가중치를 올리지 못했습니다") from exc
         finally:
@@ -247,11 +253,13 @@ class ServiceContext:
         self._selection = selection
         logger.info("voice 로드 완료: {}", selection)
 
-    def _require_profile(self, name: str) -> VoiceProfile:
+    def _require_weights(self, name: str, version: str) -> WeightPair:
         profile = self.get_voice_profile(name)
         if profile is None:
             raise VoiceNotFoundError(f"voice '{name}' 이(가) 등록되어 있지 않습니다")
-        return profile
+        if version not in profile.versions:
+            raise VoiceNotFoundError(f"voice '{name}' 에 {version} 가중치가 등록되어 있지 않습니다")
+        return profile.versions[version]
 
     def _load_weights(self, gpt: FileStamp, sovits: FileStamp) -> None:
         if self._tts_pipeline is None:

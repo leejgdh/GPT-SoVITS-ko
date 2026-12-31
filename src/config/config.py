@@ -108,11 +108,12 @@ def _resolve_voice_dir(custom: dict) -> None:
         return
 
     profile = load_voice_profile(voice_dir)
-    if profile is None or not profile.available:
+    weights = profile.versions.get(custom.get("version", profile.default_version)) if profile else None
+    if weights is None:
         logger.warning("합성에 쓸 가중치가 등록되지 않은 voice 입니다: {}", voice_dir)
         return
 
-    for key, path in (("t2s_weights_path", profile.gpt_weights), ("vits_weights_path", profile.sovits_weights)):
+    for key, path in (("t2s_weights_path", weights.gpt), ("vits_weights_path", weights.sovits)):
         if key not in custom:
             custom[key] = path
             logger.info("{} 를 voice.yaml 에서 가져왔습니다: {}", key, path)

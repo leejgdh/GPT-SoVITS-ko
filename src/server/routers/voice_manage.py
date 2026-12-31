@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field, field_validator
 
+from src.config.voice import save_voice_profile
 from src.exceptions import (
     CleanupError,
     InvalidFileNameError,
@@ -39,6 +41,10 @@ class CreateVoiceRequest(BaseModel):
             msg = "이름은 영문자·숫자·'-'·'_' 로 64자 이내여야 합니다"
             raise ValueError(msg)
         return v
+
+
+class VoiceUpdate(BaseModel):
+    default_version: str
 
 
 class VoicesDelete(BaseModel):
@@ -108,6 +114,23 @@ async def create_voice_endpoint(request: Request, body: CreateVoiceRequest) -> V
 async def reload_voices(request: Request) -> VoicesReloaded:
     """voice 폴더를 다시 읽는다. 학습이 끝난 voice 를 합성에 반영할 때 쓴다."""
     return VoicesReloaded(voices=await context_of(request).reload_voices())
+
+
+@router.patch(
+    "/voices/{name}", response_model=VoiceUpdate,
+    description="합성 요청에 version 이 없을 때 쓸 버전을 바꾼다. 가중치가 등록된 버전만 지정할 수 있다.",
+)
+async def update_voice(request: Request, name: str, body: VoiceUpdate) -> VoiceUpdate:
+    async with edit_voice(request, name):
+        voice_dir = voice_dir_of(request, name)
+        profile = context_of(request).get_voice_profile(name)
+        if profile is None:
+            raise HTTPException(404, detail=f"voice '{name}' not found")
+        if body.default_version not in profile.versions:
+            raise HTTPException(409, detail=f"voice '{name}' 에 등록되지 않은 version 입니다: {body.default_version}")
+        save_voice_profile(str(voice_dir), replace(profile, default_version=body.default_version))
+        profile.default_version = body.default_version
+    return body
 
 
 @router.delete("/voices", response_model=DeleteResult)

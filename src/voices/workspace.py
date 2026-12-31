@@ -29,8 +29,8 @@ def ensure_voice_yaml(voice_dir: str) -> None:
     name = os.path.basename(os.path.abspath(voice_dir))
     os.makedirs(voice_dir, exist_ok=True)
     with open(yaml_path, "w", encoding="utf-8") as f:
-        yaml.safe_dump({"name": name, "available": False}, f, allow_unicode=True, sort_keys=False)
-    logger.info("voice.yaml 초기 생성: {} (available: false)", yaml_path)
+        yaml.safe_dump({"name": name}, f, allow_unicode=True, sort_keys=False)
+    logger.info("voice.yaml 초기 생성: {}", yaml_path)
 
 
 def create_voice(voices_dir: str, name: str) -> Path:

@@ -15,11 +15,11 @@ from loguru import logger
 
 from src.cli.logger import setup_logger
 from src.config.config import load_config
-from src.config.voice import EmotionRef, VoiceProfile, load_voice_profile
+from src.config.voice import EmotionRef, VoiceProfile, WeightPair, load_voice_profile
 from src.exceptions import CleanupError
 from src.voices.cleanup import execute_cleanup, human_size, plan_cleanup
 from src.voices.labels import APPROVED, PENDING, REJECTED, read_labels, write_labels
-from src.voices.weights import WeightPair, activate_weights, find_trained_weights, move_active_out_of_training
+from src.voices.weights import activate_weights, find_trained_weights, move_active_out_of_training
 from src.voices.workspace import ensure_voice_yaml
 from tools.model_versions import FLOW_VERSIONS, MODEL_VERSIONS, SPEAKER_EMBEDDING_VERSIONS
 
@@ -105,11 +105,9 @@ def _trained_profile(
         emotions["default"] = EmotionRef(ref_audio=reference.audio, ref_text=reference.text)
     return VoiceProfile(
         name=os.path.basename(os.path.abspath(voice_dir)),
-        version=version,
         ref_lang=registered.ref_lang if registered.emotions else reference.lang,
-        gpt_weights=weights.gpt,
-        sovits_weights=weights.sovits,
-        available=True,
+        default_version=registered.default_version if registered.available else version,
+        versions={**registered.versions, version: weights},
         emotions=emotions,
     )
 
@@ -292,7 +290,7 @@ def run_step4(
          "Step4 inference")
     _require_audible(output)
 
-    activate_weights(voice_dir, _trained_profile(voice_dir, version, registered, weights, reference))
+    activate_weights(voice_dir, _trained_profile(voice_dir, version, registered, weights, reference), version)
 
 
 def _log_step(name: str, args: argparse.Namespace):
@@ -408,11 +406,11 @@ def cmd_step4(args: argparse.Namespace) -> None:
     logger.info(
         "[완료] voice.yaml이 생성되었습니다.\n"
         "  합성 테스트: curl -X POST http://localhost:{}/v1/audio/speech -H 'Content-Type: application/json' "
-        "-d '{{\"model\": \"gpt-sovits\", \"voice\": \"{}\", \"input\": \"테스트\", \"text_lang\": \"ko\"}}' --output test.wav\n"
+        "-d '{{\"model\": \"gpt-sovits\", \"voice\": \"{}\", \"version\": \"{}\", \"input\": \"테스트\", \"text_lang\": \"ko\"}}' --output test.wav\n"
         "  음질 확인 후 학습 산출물 정리 (선택):\n"
         "    python main.py cleanup-voice --voice-dir {} --dry-run    # 삭제 대상 미리보기\n"
         "    python main.py cleanup-voice --voice-dir {}              # 실제 정리",
-        load_config(Path(args.config)).service.port, voice_name, args.voice_dir, args.voice_dir,
+        load_config(Path(args.config)).service.port, voice_name, args.version, args.voice_dir, args.voice_dir,
     )
 
 

@@ -50,6 +50,14 @@ class ModelVersion:
     finetune_sovits: bool = True
     flow: FlowMatching | None = None
 
+    @property
+    def supports_style_voice(self) -> bool:
+        return self.flow is None
+
+    @property
+    def supports_word_timestamps(self) -> bool:
+        return self.flow is None
+
 
 _MEL_24K = MelFormat(sampling_rate=24000, window_length=1024, hop_length=256)
 _MEL_32K = MelFormat(sampling_rate=32000, window_length=1280, hop_length=320)

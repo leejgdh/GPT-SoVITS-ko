@@ -7,6 +7,7 @@ import yaml
 from loguru import logger
 
 from src.atomic_file import atomic_write
+from tools.model_versions import MODEL_VERSIONS
 
 _VOICE_YAML = "voice.yaml"
 
@@ -17,15 +18,23 @@ class EmotionRef:
     ref_text: str
 
 
+@dataclass(frozen=True)
+class WeightPair:
+    gpt: str
+    sovits: str
+
+
 @dataclass
 class VoiceProfile:
     name: str
-    version: str = ""
     ref_lang: str = "ko"
-    gpt_weights: str = ""
-    sovits_weights: str = ""
-    available: bool = False
+    default_version: str = ""
+    versions: dict[str, WeightPair] = field(default_factory=dict)
     emotions: dict[str, EmotionRef] = field(default_factory=dict)
+
+    @property
+    def available(self) -> bool:
+        return self.default_version in self.versions
 
     def get_emotion(self, emotion: str | None = None) -> EmotionRef:
         if emotion and emotion in self.emotions:
@@ -40,12 +49,25 @@ class VoiceProfile:
 
     @property
     def referenced_files(self) -> set[str]:
-        paths = [self.gpt_weights, self.sovits_weights, *(e.ref_audio for e in self.emotions.values())]
-        return {os.path.abspath(path) for path in paths if path}
+        weights = [path for pair in self.versions.values() for path in (pair.gpt, pair.sovits)]
+        return {os.path.abspath(path) for path in (*weights, *(e.ref_audio for e in self.emotions.values()))}
 
     def emotions_using(self, audio_path: str) -> list[str]:
         target = os.path.abspath(audio_path)
         return [name for name, emotion in self.emotions.items() if os.path.abspath(emotion.ref_audio) == target]
+
+
+def _load_versions(voice_dir: str, entries: dict[str, dict[str, str]]) -> dict[str, WeightPair]:
+    versions: dict[str, WeightPair] = {}
+    for version, paths in entries.items():
+        if version not in MODEL_VERSIONS or not paths.get("gpt_weights") or not paths.get("sovits_weights"):
+            logger.warning("voice.yaml 의 version '{}' 을(를) 쓸 수 없습니다: {}", version, voice_dir)
+            continue
+        versions[version] = WeightPair(
+            gpt=os.path.join(voice_dir, paths["gpt_weights"]),
+            sovits=os.path.join(voice_dir, paths["sovits_weights"]),
+        )
+    return versions
 
 
 def load_voice_profile(voice_dir: str) -> VoiceProfile | None:
@@ -64,7 +86,8 @@ def load_voice_profile(voice_dir: str) -> VoiceProfile | None:
         logger.warning("voice.yaml에 name 키가 없습니다: {}", yaml_path)
         return None
 
-    available = data.get("available", False)
+    if "gpt_weights" in data:
+        logger.warning("voice.yaml 의 가중치를 versions 아래로 옮겨야 합성할 수 있습니다: {}", yaml_path)
 
     emotions: dict[str, EmotionRef] = {}
     if "emotions" in data and isinstance(data["emotions"], dict):
@@ -82,11 +105,9 @@ def load_voice_profile(voice_dir: str) -> VoiceProfile | None:
 
     return VoiceProfile(
         name=data["name"],
-        version=data.get("version", ""),
         ref_lang=data.get("ref_lang", "ko"),
-        gpt_weights=os.path.join(voice_dir, data["gpt_weights"]) if data.get("gpt_weights") else "",
-        sovits_weights=os.path.join(voice_dir, data["sovits_weights"]) if data.get("sovits_weights") else "",
-        available=available,
+        default_version=data.get("default_version", ""),
+        versions=_load_versions(voice_dir, data.get("versions") or {}),
         emotions=emotions,
     )
 
@@ -105,27 +126,27 @@ def scan_voices(voices_dir: str) -> dict[str, VoiceProfile]:
         profile = load_voice_profile(entry_path)
         if profile is not None:
             profiles[profile.name] = profile
-            logger.debug("voice 로드: {} (version={})", profile.name, profile.version)
+            logger.debug("voice 로드: {} (versions={})", profile.name, list(profile.versions))
 
     logger.info("voice {} 개 로드 완료", len(profiles))
     return profiles
-
-
-def _relative_to(voice_dir: str, path: str) -> str:
-    return os.path.relpath(path, voice_dir) if path else ""
 
 
 def save_voice_profile(voice_dir: str, profile: VoiceProfile) -> None:
     yaml_path = os.path.join(voice_dir, _VOICE_YAML)
     data = {
         "name": profile.name,
-        "version": profile.version,
         "ref_lang": profile.ref_lang,
-        "gpt_weights": _relative_to(voice_dir, profile.gpt_weights),
-        "sovits_weights": _relative_to(voice_dir, profile.sovits_weights),
-        "available": profile.available,
+        "default_version": profile.default_version,
+        "versions": {
+            version: {
+                "gpt_weights": os.path.relpath(pair.gpt, voice_dir),
+                "sovits_weights": os.path.relpath(pair.sovits, voice_dir),
+            }
+            for version, pair in profile.versions.items()
+        },
         "emotions": {
-            name: {"ref_audio": _relative_to(voice_dir, emotion.ref_audio), "ref_text": emotion.ref_text}
+            name: {"ref_audio": os.path.relpath(emotion.ref_audio, voice_dir), "ref_text": emotion.ref_text}
             for name, emotion in profile.emotions.items()
         },
     }

@@ -2,23 +2,17 @@ from __future__ import annotations
 
 import os
 import shutil
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from loguru import logger
 
 from src.config.config import find_latest_weight
-from src.config.voice import VoiceProfile, load_voice_profile, save_voice_profile
+from src.config.voice import VoiceProfile, WeightPair, load_voice_profile, save_voice_profile
 from tools.model_versions import MODEL_VERSIONS
 from tools.utils.download import ensure_pretrained
 
 ACTIVE_WEIGHTS_DIR = "weights"
-
-
-@dataclass(frozen=True)
-class WeightPair:
-    gpt: str
-    sovits: str
 
 
 def _training_dir(voice_dir: str, version: str) -> str:
@@ -40,16 +34,17 @@ def find_trained_weights(voice_dir: str, version: str) -> WeightPair | None:
     return WeightPair(gpt=gpt, sovits=sovits)
 
 
-def activate_weights(voice_dir: str, profile: VoiceProfile) -> None:
+def activate_weights(voice_dir: str, profile: VoiceProfile, version: str) -> None:
+    trained = profile.versions[version]
     released_at = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
-    release_dir = os.path.join(voice_dir, ACTIVE_WEIGHTS_DIR, f"{profile.version}-{released_at}")
+    release_dir = os.path.join(voice_dir, ACTIVE_WEIGHTS_DIR, f"{version}-{released_at}")
     os.makedirs(release_dir)
     try:
-        gpt = shutil.copyfile(profile.gpt_weights, os.path.join(release_dir, os.path.basename(profile.gpt_weights)))
-        sovits = shutil.copyfile(
-            profile.sovits_weights, os.path.join(release_dir, os.path.basename(profile.sovits_weights)),
+        active = WeightPair(
+            gpt=shutil.copyfile(trained.gpt, os.path.join(release_dir, os.path.basename(trained.gpt))),
+            sovits=shutil.copyfile(trained.sovits, os.path.join(release_dir, os.path.basename(trained.sovits))),
         )
-        save_voice_profile(voice_dir, replace(profile, gpt_weights=gpt, sovits_weights=sovits))
+        save_voice_profile(voice_dir, replace(profile, versions={**profile.versions, version: active}))
     except OSError:
         shutil.rmtree(release_dir, ignore_errors=True)
         raise
@@ -75,13 +70,13 @@ def _remove_superseded(voice_dir: str) -> None:
 
 def move_active_out_of_training(voice_dir: str, version: str) -> None:
     profile = load_voice_profile(voice_dir)
-    if profile is None:
+    if profile is None or version not in profile.versions:
         return
-    active = [path for path in (profile.gpt_weights, profile.sovits_weights) if path]
+    active = (profile.versions[version].gpt, profile.versions[version].sovits)
     if not any(_is_inside(_training_dir(voice_dir, version), path) for path in active):
         return
     missing = [path for path in active if not os.path.isfile(path)]
     if missing:
         logger.warning("voice.yaml 이 가리키는 가중치가 없습니다: {}", ", ".join(missing))
         return
-    activate_weights(voice_dir, profile)
+    activate_weights(voice_dir, profile, version)
